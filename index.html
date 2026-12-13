@@ -962,7 +962,6 @@ tbody tr:hover { background: var(--surface-2); }
 <script>
 const CFG = {
   CLOUD: "https://script.google.com/macros/s/AKfycbxGrt0t6gAXapciNjGtk7xhgLKFeSf1mT-Eh3C2ugd8WkYcxV-iRhL-Be6VVYMiPVpO/exec",
-  ADMIN_HASH: "25d81da6aba5972389b07389ed9c445124f63b80886152ff5d1f032f4cb99a2c",
   MAX_TRIES: 3,
   TEST_LEN: 10,
   MINUTES: 20,
@@ -1072,9 +1071,11 @@ const S = {
   user: ld("maher_current_user_v2", null),
   pinHash: sessionStorage.getItem("maher_pin_h") || "",
   admin: null, // { username, isSuperAdmin, permissions, passHash, superPassHash }
-  superCreds: ld("maher_super_creds_v2", { username: "admin", passHash: CFG.ADMIN_HASH }),
-  subAdmins: ld("maher_subadmins_v2", []),
-  db: ld("maher_trainees_v2", []),
+  subAdmins: [],
+  db: [],
+  publicMajorAverages: ld("maher_pub_major_avg_v1", {}),
+  publicMajorBoard: ld("maher_pub_major_board_v1", []),
+  publicPersBoard: ld("maher_pub_pers_board_v1", []),
   Q: (() => {
     if (!localStorage.getItem("maher_banks_zeroed_v1")) {
       localStorage.removeItem("maher_questions_v2");
@@ -1108,6 +1109,11 @@ const S = {
   verifyCode: new URLSearchParams(location.search).get("verify") || "",
   verifyResult: null
 };
+
+// تنظيف أي بقايا قديمة لقائمة المتدربين أو بصمات المشرفين من المتصفح
+localStorage.removeItem("maher_trainees_v2");
+localStorage.removeItem("maher_subadmins_v2");
+localStorage.removeItem("maher_super_creds_v2");
 
 document.documentElement.classList.toggle("dark", S.dark);
 if (S.verifyCode) { S.view = "login"; S.mode = "verify"; }
@@ -1208,61 +1214,24 @@ async function post(p) {
 async function pull() {
   if (!S.url) return;
   try {
+    // 1. جلب الإعدادات العامة والمتصدرين المقنّعين ومتوسطات الأقسام فقط (بدون بيانات متدربين)
     const res = await fetch(S.url + "?t=" + Date.now(), { redirect: "follow" });
     const d = await res.json();
     if (d.status !== "success") return;
-    if (Array.isArray(d.trainees)) {
-      const prevMap = new Map(S.db.map(x => [String(x.id), x]));
-      S.db = d.trainees.map(t => {
-        const id = String(t.id);
-        const prev = prevMap.get(id);
-        const merged = hydrateTraineeAnalytics({
-          ...t,
-          id,
-          history: mergeHistory(prev?.history, t.history),
-          topicStats: mergeTopicStats(prev?.topicStats, t.topicStats),
-          hideFromBoard: Boolean(t.hideFromBoard),
-          suspended: Boolean(t.suspended),
-          deleted: Boolean(t.deleted)
-        });
-        saveAnalyticsBackup(merged);
-        return merged;
-      });
-      sv("maher_trainees_v2", S.db);
-      if (S.user) {
-        const m = S.db.find(t => t.id === S.user.id);
-        if (m) {
-          if (m.suspended) {
-            S.user = null;
-            localStorage.removeItem("maher_current_user_v2");
-            S.view = "login"; S.mode = "in";
-            S.err = "تم إيقاف هذا الحساب مؤقتاً من قبل مسؤول النظام.";
-          } else {
-            S.user = hydrateTraineeAnalytics({
-              ...S.user,
-              ...m,
-              history: mergeHistory(S.user.history, m.history),
-              topicStats: mergeTopicStats(S.user.topicStats, m.topicStats)
-            });
-            saveAnalyticsBackup(S.user);
-            sv("maher_current_user_v2", S.user);
-          }
-        }
-      }
+
+    if (d.majorAverages && typeof d.majorAverages === "object") {
+      S.publicMajorAverages = d.majorAverages;
+      sv("maher_pub_major_avg_v1", S.publicMajorAverages);
     }
-    if (Array.isArray(d.subAdmins)) {
-      const localHashMap = new Map(S.subAdmins.map(sa => [sa.username, sa.passHash]));
-      S.subAdmins = d.subAdmins.map(sa => ({
-        username: sa.username,
-        permissions: sa.permissions || {},
-        passHash: localHashMap.get(sa.username) || ""
-      }));
-      sv("maher_subadmins_v2", S.subAdmins);
+    if (Array.isArray(d.majorBoard)) {
+      S.publicMajorBoard = d.majorBoard;
+      sv("maher_pub_major_board_v1", S.publicMajorBoard);
     }
-    if (Array.isArray(d.hardestQuestions) && d.hardestQuestions.length) {
-      S.hardest = d.hardestQuestions;
-      sv("maher_hardest_v2", S.hardest);
+    if (Array.isArray(d.personalityBoard)) {
+      S.publicPersBoard = d.personalityBoard;
+      sv("maher_pub_pers_board_v1", S.publicPersBoard);
     }
+
     if (d.settings) {
       if (d.settings.certPresetText) { S.certText = d.settings.certPresetText; sv("maher_cert_text_v2", S.certText); }
       if (d.settings.certLogo) { S.certLogo = d.settings.certLogo; sv("maher_cert_logo_v2", S.certLogo); }
@@ -1274,7 +1243,47 @@ async function pull() {
         sv("maher_test_len_v2", S.testLen);
       }
     }
-    if (S.verifyCode) runVerify(S.verifyCode);
+
+    // 2. إذا كان المتدرب مسجل الدخول، اجلب بياناته الخاصة به فقط عبر إجراء مصادق عليه
+    if (S.user && S.pinHash) {
+      const trRes = await post({ action: "getTraineeProfile", id: S.user.id, pinHash: S.pinHash });
+      if (trRes.status === "success" && trRes.trainee) {
+        const m = trRes.trainee;
+        if (m.suspended) {
+          S.user = null;
+          S.pinHash = "";
+          localStorage.removeItem("maher_current_user_v2");
+          sessionStorage.removeItem("maher_pin_h");
+          S.view = "login"; S.mode = "in";
+          S.err = "تم إيقاف هذا الحساب مؤقتاً من قبل مسؤول النظام.";
+        } else {
+          S.user = hydrateTraineeAnalytics({
+            ...S.user,
+            ...m,
+            history: mergeHistory(S.user.history, m.history),
+            topicStats: mergeTopicStats(S.user.topicStats, m.topicStats)
+          });
+          saveAnalyticsBackup(S.user);
+          sv("maher_current_user_v2", S.user);
+        }
+        if (trRes.majorAverages) { S.publicMajorAverages = trRes.majorAverages; sv("maher_pub_major_avg_v1", S.publicMajorAverages); }
+        if (Array.isArray(trRes.majorBoard)) { S.publicMajorBoard = trRes.majorBoard; sv("maher_pub_major_board_v1", S.publicMajorBoard); }
+        if (Array.isArray(trRes.personalityBoard)) { S.publicPersBoard = trRes.personalityBoard; sv("maher_pub_pers_board_v1", S.publicPersBoard); }
+      }
+    }
+
+    // 3. إذا كان المسؤول مسجل الدخول، حدّث البيانات الإدارية المحمية
+    if (S.admin) {
+      const admRes = await post({ action: "getAdminData", adminAuth: adminAuthObj() });
+      if (admRes.status === "success") {
+        if (Array.isArray(admRes.trainees)) {
+          S.db = admRes.trainees.map(t => hydrateTraineeAnalytics({ ...t, id: String(t.id) }));
+        }
+        if (Array.isArray(admRes.subAdmins)) {
+          S.subAdmins = admRes.subAdmins;
+        }
+      }
+    }
   } catch {}
 }
 
@@ -1283,23 +1292,28 @@ async function saveTrainee(u, log, questionOutcomes = []) {
   saveAnalyticsBackup(hydrated);
   S.user = hydrated;
   sv("maher_current_user_v2", hydrated);
-  S.db = S.db.some(t => t.id === hydrated.id) ? S.db.map(t => t.id === hydrated.id ? hydrated : t) : [...S.db, hydrated];
-  sv("maher_trainees_v2", S.db);
-  return await post({
+  const res = await post({
     action: "upsertTrainee",
     trainee: hydrated,
     pinHash: S.pinHash,
     logAttempt: log,
     questionOutcomes
   });
+  await pull();
+  return res;
 }
 
-function runVerify(code) {
+async function runVerify(code) {
   const clean = String(code || "").trim().toUpperCase();
   S.verifyCode = clean;
   if (!clean) { S.verifyResult = null; return; }
-  const found = S.db.find(u => cno(u) === clean);
-  S.verifyResult = found ? { ok: true, trainee: found } : { ok: false };
+  if (!S.url) { S.verifyResult = { ok: false }; return; }
+  const res = await post({ action: "verifyCertificate", code: clean });
+  if (res && res.status === "success" && res.valid && res.certificate) {
+    S.verifyResult = { ok: true, trainee: res.certificate };
+  } else {
+    S.verifyResult = { ok: false };
+  }
 }
 
 /* Tab Switcher with Skeleton Loading State */
@@ -1597,14 +1611,16 @@ function home() {
   const displayOverall = (displayMajor != null && displayPers != null)
     ? Math.round((displayMajor + displayPers) / 2)
     : (displayMajor ?? displayPers ?? null);
-  const attemptMetricLabel = isAllAttempts ? "متوسط المحاولات:" : `المحاولة ${selIdx + 1}:`;
+  const attemptMetricLabel = isAllAttempts ? "المتوسط:" : "المحاولة " + (selIdx + 1) + ":";
 
-  // حساب متوسط نسب الأقسام من بيانات المتدربين النشطين
-  const activeDb = S.db.filter(x => !x.deleted);
+  // حساب متوسط نسب الأقسام من الإحصائيات العامة القادمة من الخادم
   const majorAverages = MAJORS.map(m => {
-    const list = activeDb.filter(x => x.major === m && x.bestMajorScore != null);
-    const val = list.length ? Math.round(list.reduce((s, x) => s + x.bestMajorScore, 0) / list.length) : null;
-    return { major: m, avg: val, count: list.length };
+    const entry = S.publicMajorAverages[m];
+    return {
+      major: m,
+      avg: entry ? entry.avg : 0,
+      count: entry ? entry.count : 0
+    };
   });
 
   // حساب نقاط القوة حسب الموضوع (للرسم الدائري Donut)
@@ -1614,7 +1630,12 @@ function home() {
     pct: st.total ? Math.round((st.correct / st.total) * 100) : 0,
     correct: st.correct || 0,
     total: st.total || 0
-  })).sort((a, b) => b.pct - a.pct).slice(0, 6);
+  })).sort((a, b) => b.pct - a.pct).slice(0, 5);
+
+  const attemptOptions = [`<option value="all" ${isAllAttempts ? "selected" : ""}>جميع الاختبارات (المتوسط)</option>`];
+  for (let idx = 0; idx < attemptCount; idx++) {
+    attemptOptions.push(`<option value="${idx}" ${!isAllAttempts && selIdx === idx ? "selected" : ""}>المحاولة ${idx + 1}</option>`);
+  }
 
   const body = `
     <div class="page-head">
@@ -1624,11 +1645,12 @@ function home() {
       </div>
       <div class="head-tools">
         ${u.deleted ? `<span class="status-pill bad">حساب مؤرشف — للعرض فقط</span>` : ""}
-        <select id="attemptSel" class="in" style="width:auto;min-width:170px;margin:0;padding:7px 14px;border-radius:999px;font-size:12.5px;font-weight:700">
-          <option value="all" ${isAllAttempts ? "selected" : ""}>جميع الاختبارات (المتوسط)</option>
-          ${Array.from({ length: attemptCount }, (_, i) => `<option value="${i}" ${selIdx === i ? "selected" : ""}>المحاولة ${i + 1}</option>`).join("")}
-        </select>
-        <span class="chip-pill">${ICO.clock} المحاولات: ${u.triesUsed} / ${CFG.MAX_TRIES}</span>
+        <div class="chip-pill" style="gap:8px">
+          <span>${ICO.clock} المحاولات: ${u.triesUsed} / ${CFG.MAX_TRIES}</span>
+          <select id="attemptSel" style="border:0;background:var(--pill-bg);padding:3px 10px;border-radius:999px;font-weight:800;font-size:12px;cursor:pointer;outline:none">
+            ${attemptOptions.join("")}
+          </select>
+        </div>
       </div>
     </div>
 
@@ -1637,11 +1659,11 @@ function home() {
       <div class="card grad-card c5" style="--stagger:0">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <div>
-            <span class="badge">${ICO.sparkles} ${isAllAttempts ? "متوسط الجاهزية (جميع الاختبارات)" : "معدل الجاهزية (المحاولة " + (selIdx + 1) + ")"}</span>
+            <span class="badge">${ICO.sparkles} ${isAllAttempts ? "المعدل العام لجميع المحاولات" : "معدل المحاولة " + (selIdx + 1)}</span>
             <div class="hero-num skel-target">${displayOverall == null ? "—" : displayOverall + "%"}</div>
-            <div class="hero-lbl">${displayMajor != null && displayPers != null ? (isAllAttempts ? "متوسط جميع محاولات التخصص والسمات" : "متوسط التخصص والسمات في هذه المحاولة") : "أكمل الاختبارين لحساب المعدل النهائي"}</div>
+            <div class="hero-lbl">${displayMajor != null && displayPers != null ? "متوسط درجات التخصص والسمات الشخصية" : "أكمل الاختبارين لحساب المعدل النهائي"}</div>
           </div>
-          ${ring(displayOverall, 108, displayOverall != null ? pctColor(displayOverall) : "#ffffff", "rgba(255,255,255,0.28)")}
+          ${ring(displayOverall, 108)}
         </div>
         <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap">
           <button class="btn glass" data-a="nav" data-v="tests">الانتقال إلى الاختبارات ${ICO.arrow}</button>
@@ -1649,20 +1671,20 @@ function home() {
         </div>
       </div>
 
-      <!-- This Attempt / Selected Attempt vs. Best Comparison -->
+      <!-- This Attempt vs. Best Comparison -->
       <div class="card c7" style="--stagger:1">
         <div class="card-head">
           <div>
             <div class="card-title">مقارنة المحاولة الحالية بأعلى درجة</div>
-            <div class="m">${isAllAttempts ? "يعرض متوسط جميع محاولاتك مقارنة بأعلى درجة محققة" : "يعرض بيانات المحاولة " + (selIdx + 1) + " مقارنة بأعلى درجة محققة"}</div>
+            <div class="m">تُحتفظ المنصة بأعلى درجة حققتها لإصدار الشهادة</div>
           </div>
           <span class="status-pill ${both ? "done" : "wait"}">${both ? "المحاولة مكتملة" : "قيد التنفيذ"}</span>
         </div>
 
-        <div class="kpi-grid" style="margin-bottom:16px">
+        <div class="kpi-grid">
           <div class="kpi-tile" style="padding:14px">
             <div class="kpi-top"><span>اختبار التخصص</span><div class="kpi-ico">${ICO.chart}</div></div>
-            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap">
               <div><span class="m">${attemptMetricLabel} </span><b style="font-size:20px;color:${pctColor(displayMajor)}">${displayMajor != null ? displayMajor + "%" : "--"}</b></div>
               <div><span class="m">الأعلى: </span><b style="font-size:20px;color:${pctColor(u.bestMajorScore)}">${u.bestMajorScore != null ? u.bestMajorScore + "%" : "--"}</b></div>
             </div>
@@ -1671,7 +1693,7 @@ function home() {
 
           <div class="kpi-tile" style="padding:14px">
             <div class="kpi-top"><span>السمات الشخصية</span><div class="kpi-ico">${ICO.users}</div></div>
-            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap">
               <div><span class="m">${attemptMetricLabel} </span><b style="font-size:20px;color:${pctColor(displayPers)}">${displayPers != null ? displayPers + "%" : "--"}</b></div>
               <div><span class="m">الأعلى: </span><b style="font-size:20px;color:${pctColor(u.bestPersonalityScore)}">${u.bestPersonalityScore != null ? u.bestPersonalityScore + "%" : "--"}</b></div>
             </div>
@@ -1680,47 +1702,47 @@ function home() {
         </div>
       </div>
 
-      <!-- متوسط نسب الأقسام (بطاقة مستقلة لكل تخصص مع النسبة في المنتصف) -->
+      <!-- متوسط نسب الأقسام -->
       <div class="card" style="--stagger:2">
         <div class="card-head">
           <div>
             <div class="card-title">متوسط نسب الأقسام</div>
-            <div class="m">متوسط الدرجات المحققة لكل تخصص تدريبي على مستوى المنصة</div>
+            <div class="m">متوسط أداء المتدربين في كل تخصص تدريبي بالمنصة</div>
           </div>
         </div>
         <div class="majors-avg-grid skel-target">
           ${majorAverages.map(item => `
-            <div class="major-avg-card" style="border-top:4px solid ${pctColor(item.avg)}">
-              <div style="font-size:13.5px;font-weight:800;color:var(--ink)">${e(item.major)}</div>
-              <div style="font-size:32px;font-weight:900;line-height:1.1;color:${pctColor(item.avg)}">${item.avg != null ? item.avg + "%" : "--"}</div>
-              <div class="m" style="font-size:11.5px">${item.count} متدرب مختبر</div>
+            <div class="major-avg-card">
+              <div style="font-size:13px;font-weight:800;color:var(--ink)">${e(item.major)}</div>
+              <div style="font-size:28px;font-weight:900;color:${item.count ? pctColor(item.avg) : "var(--mut)"};line-height:1.1">${item.count ? item.avg + "%" : "--"}</div>
+              <div class="m" style="font-size:11.5px">${item.count ? item.count + " متدرب" : "لا توجد نتائج"}</div>
             </div>
           `).join("")}
         </div>
       </div>
 
-      <!-- منحنى التقدم عبر المحاولات — اختبار التخصص -->
+      <!-- منحنى التقدم عبر المحاولات (اختبار التخصص) -->
       <div class="card c6" style="--stagger:3">
         <div class="card-head">
           <div>
             <div class="card-title">منحنى التقدم — اختبار التخصص</div>
-            <div class="m">تطور درجاتك عبر محاولات اختبار التخصص</div>
+            <div class="m">تطور درجاتك في اختبارات ${e(u.major)}</div>
           </div>
           <span class="chip-pill">${majorHist.length} محاولة</span>
         </div>
-        <div class="skel-target">${area(majorHist, "major", "أكمل اختبار التخصص الأول لعرض منحنى التقدم")}</div>
+        <div class="skel-target">${area(majorHist, "major", "أكمل اختبار التخصص لعرض منحنى التقدم")}</div>
       </div>
 
-      <!-- منحنى التقدم عبر المحاولات — اختبار السمات الشخصية -->
+      <!-- منحنى التقدم عبر المحاولات (اختبار السمات) -->
       <div class="card c6" style="--stagger:4">
         <div class="card-head">
           <div>
-            <div class="card-title">منحنى التقدم — اختبار السمات الشخصية</div>
-            <div class="m">تطور درجاتك عبر محاولات اختبار السمات</div>
+            <div class="card-title">منحنى التقدم — اختبار السمات</div>
+            <div class="m">تطور درجاتك في اختبار السمات الشخصية</div>
           </div>
           <span class="chip-pill">${persHist.length} محاولة</span>
         </div>
-        <div class="skel-target">${area(persHist, "pers", "أكمل اختبار السمات الأول لعرض منحنى التقدم")}</div>
+        <div class="skel-target">${area(persHist, "pers", "أكمل اختبار السمات الشخصية لعرض منحنى التقدم")}</div>
       </div>
 
       <!-- Donut Chart of Strengths by Topic -->
@@ -1735,14 +1757,11 @@ function home() {
           ${topicsArr.length ? `
             <div style="display:flex;gap:24px;align-items:center;justify-content:center;flex-wrap:wrap">
               ${donut(topicsArr.map(t => t.correct), topicsArr.reduce((s, t) => s + t.correct, 0), "إجابة صحيحة", topicsArr.map(t => pctColor(t.pct)))}
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;flex:1;min-width:220px;font-size:13px">
+              <div style="display:grid;gap:10px;font-size:13px;min-width:210px">
                 ${topicsArr.map(t => `
-                  <div style="background:var(--surface-2);border:1px solid var(--bd);border-radius:12px;padding:10px 12px">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-                      <span style="font-weight:700">${e(t.topic)}</span>
-                      <b style="color:${pctColor(t.pct)}">${t.pct}%</b>
-                    </div>
-                    <div class="bar"><i style="width:${t.pct}%;background:${pctColor(t.pct)}"></i></div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                    <span style="display:flex;align-items:center;gap:8px"><i style="width:10px;height:10px;border-radius:3px;background:${pctColor(t.pct)};display:inline-block"></i>${e(t.topic)}</span>
+                    <b style="color:${pctColor(t.pct)}">${t.pct}%</b>
                   </div>
                 `).join("")}
               </div>
@@ -1787,7 +1806,7 @@ function testsTab() {
       <div class="card c6" style="--stagger:0">
         <div class="card-head">
           <div class="card-title">اختبار التخصص — ${e(u.major)}</div>
-          <span class="status-pill ${mD ? "done" : "acc"}">${mD ? "مكتمل (" + u.currentScores.major + "%)" : u.deleted ? "مغلق" : "متاح الآن"}</span>
+          <span class="status-pill" style="background:${mD ? pctBg(u.currentScores.major) : "var(--acc-soft)"};color:${mD ? pctColor(u.currentScores.major) : "var(--acc)"}">${mD ? "مكتمل (" + u.currentScores.major + "%)" : u.deleted ? "مغلق" : "متاح الآن"}</span>
         </div>
         <p class="m" style="line-height:1.7;margin-bottom:18px">
           سحب عشوائي لـ <b>${Math.min(S.testLen, (S.Q[u.major] || []).length)}</b> أسئلة من بنك يضم <b>${(S.Q[u.major] || []).length}</b> سؤالاً متنوعاً. تظهر التغذية الراجعة فور اختيار الإجابة مع إمكانية المراجعة الكاملة بعد التسليم.
@@ -1803,7 +1822,7 @@ function testsTab() {
       <div class="card c6" style="--stagger:1">
         <div class="card-head">
           <div class="card-title">اختبار السمات الشخصية</div>
-          <span class="status-pill ${pD ? "done" : "acc"}">${pD ? "مكتمل (" + u.currentScores.personality + "%)" : u.deleted ? "مغلق" : "متاح الآن"}</span>
+          <span class="status-pill" style="background:${pD ? pctBg(u.currentScores.personality) : "var(--acc-soft)"};color:${pD ? pctColor(u.currentScores.personality) : "var(--acc)"}">${pD ? "مكتمل (" + u.currentScores.personality + "%)" : u.deleted ? "مغلق" : "متاح الآن"}</span>
         </div>
         <p class="m" style="line-height:1.7;margin-bottom:18px">
           سحب عشوائي لـ <b>${Math.min(S.testLen, (S.Q[PERS] || []).length)}</b> أسئلة ومواقف عملية لقياس مهارات التواصل وإدارة الوقت والعمل الجماعي وحل المشكلات.
@@ -1830,13 +1849,10 @@ function testsTab() {
   return shell(USER_NAV, body);
 }
 
-/* 4. Leaderboard (Masked Names) */
+/* 4. Leaderboard (Masked Names from Server) */
 function board() {
-  const mk = (k, t, sub, st) => {
-    const r = [...S.db]
-      .filter(x => x[k] != null && !x.deleted)
-      .sort((a, b) => b[k] - a[k])
-      .slice(0, 10);
+  const mk = (list, t, sub, st) => {
+    const r = (list || []).slice(0, 10);
     return `
       <div class="card c6" style="--stagger:${st}">
         <div class="card-head">
@@ -1851,9 +1867,9 @@ function board() {
                 ${r.map((x, i) => `
                   <tr>
                     <td><b>${i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1}</b></td>
-                    <td><b>${e(x.name.split(" ")[0])}</b> <span class="m" style="font-family:monospace">•••${e(x.id.slice(-2))}</span> ${S.user && x.id === S.user.id ? `<span class="status-pill acc">أنت</span>` : ""}</td>
+                    <td><b>${e(x.firstName)}</b> <span class="m" style="font-family:monospace">${e(x.maskedId)}</span></td>
                     <td class="m">${e(x.major)}</td>
-                    <td>${pctBadge(x[k])}</td>
+                    <td>${pctBadge(x.score)}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -1867,12 +1883,12 @@ function board() {
     <div class="page-head">
       <div>
         <h1 class="page-title">لوحة المتصدرين</h1>
-        <p class="page-sub">تُعرض الأسماء الأولى وأرقام مقنّعة حفاظاً على خصوصية المتدربين</p>
+        <p class="page-sub">تُعرض الأسماء الأولى وأرقام مقنّعة حفاظاً على الخصوصية</p>
       </div>
     </div>
     <div class="bento">
-      ${mk("bestMajorScore", "متصدرو اختبارات التخصص", "الأعلى تقييماً في الاختبارات التخصصية", 0)}
-      ${mk("bestPersonalityScore", "متصدرو السمات الشخصية", "الأعلى تقييماً في الجدارات السلوكية", 1)}
+      ${mk(S.publicMajorBoard, "متصدرو اختبارات التخصص", "الأعلى تقييماً في الاختبارات التخصصية", 0)}
+      ${mk(S.publicPersBoard, "متصدرو السمات الشخصية", "الأعلى تقييماً في الجدارات السلوكية", 1)}
     </div>
   `;
   return shell(USER_NAV, body);
@@ -1891,27 +1907,26 @@ function renderCertCard(u) {
       <div class="cert-inner">
         <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;border-bottom:1.5px solid rgba(76,142,167,0.22);padding-bottom:14px">
           <div style="text-align:start">
-            <div style="font-size:24px;font-weight:900;color:#3E3E3F;line-height:1.1">منصة ماهر</div>
-            <div style="font-size:13px;font-weight:700;color:#4C8EA7;margin-top:3px">لاختبار جودة المخرجات التدريبية</div>
+            <div style="font-size:26px;font-weight:900;color:#3E3E3F;line-height:1.1">منصة ماهر</div>
+            <div style="font-size:14px;font-weight:700;color:#4C8EA7;margin-top:3px">لاختبار جودة المخرجات التدريبية</div>
           </div>
-          <div style="text-align:center">
-            <div style="font-size:19px;font-weight:900;color:#3E3E3F;letter-spacing:-0.01em">${CFG.COLLEGE_NAME}</div>
-            <div style="width:90px;height:2.5px;background:linear-gradient(90deg,#4C8EA7,#18BBB3);margin:5px auto 0;border-radius:99px"></div>
+          <div style="text-align:center;padding:6px 18px;border-radius:999px;background:rgba(76,142,167,0.10);border:1px solid rgba(76,142,167,0.25)">
+            <div style="font-size:17px;font-weight:900;color:#3E3E3F;white-space:nowrap">${e(CFG.COLLEGE_NAME)}</div>
           </div>
-          <div style="display:flex;justify-content:flex-end">
-            <img src="${e(S.certLogo)}" alt="الشعار" style="height:64px;max-width:180px;object-fit:contain" onerror="this.src='${CFG.DEFAULT_LOGO}'">
+          <div style="text-align:end">
+            <img src="${e(S.certLogo)}" alt="الشعار" style="height:66px;max-width:190px;object-fit:contain" onerror="this.src='${CFG.DEFAULT_LOGO}'">
           </div>
         </div>
 
-        <div style="margin:8px 0">
-          <h1 style="font-size:38px;font-weight:900;color:#3E3E3F;letter-spacing:-0.01em">شهادة نتيجة اختبار</h1>
-          <div style="width:120px;height:4px;background:linear-gradient(90deg,#4C8EA7,#17BCCC,#18BBB3);margin:8px auto 12px;border-radius:99px"></div>
-          <p style="font-size:16.5px;color:#636366;font-weight:700">تُمنح هذه الشهادة إلى المتدرب:</p>
-          <h2 style="font-size:34px;font-weight:900;color:#4C8EA7;margin:6px 0 10px">${e(u.name)}</h2>
-          <p style="font-size:16.5px;max-width:780px;margin:0 auto;line-height:1.85;color:#3E3E3F;font-weight:500">${e(S.certText)}</p>
+        <div style="margin:10px 0">
+          <h1 style="font-size:40px;font-weight:900;color:#3E3E3F;letter-spacing:-0.01em">شهادة نتيجة اختبار</h1>
+          <div style="width:120px;height:4px;background:linear-gradient(90deg,#4C8EA7,#17BCCC,#18BBB3);margin:8px auto 14px;border-radius:99px"></div>
+          <p style="font-size:17px;color:#636366;font-weight:700">تُمنح هذه الشهادة إلى المتدرب:</p>
+          <h2 style="font-size:36px;font-weight:900;color:#4C8EA7;margin:6px 0 12px">${e(u.name)}</h2>
+          <p style="font-size:17px;max-width:780px;margin:0 auto;line-height:1.85;color:#3E3E3F;font-weight:500">${e(S.certText)}</p>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1.38fr 1fr 1fr;gap:12px;max-width:880px;width:100%;margin:8px auto">
+        <div style="display:grid;grid-template-columns:1fr 1.38fr 1fr 1fr;gap:12px;max-width:880px;width:100%;margin:10px auto">
           <div style="background:rgba(255,255,255,0.95);padding:11px 8px;border-radius:14px;border:1.5px solid #CDDAE3">
             <div style="font-size:11.5px;color:#636366;font-weight:700;margin-bottom:4px">الرقم التدريبي</div>
             <div style="font-size:20px;font-weight:900;color:#3E3E3F;line-height:1.25">${e(u.id)}</div>
@@ -1962,7 +1977,7 @@ function cert() {
   const body = `
     <div class="page-head">
       <div>
-        <h1 class="page-title">شهادة نتيجة الاختبار المعتمدة</h1>
+        <h1 class="page-title">شهادة نتيجة اختبار المعتمدة</h1>
         <p class="page-sub">تصميم أفقي (A4 Landscape) كامل الصفحة مع رمز QR ورقم تحقق فريد</p>
       </div>
       ${ok ? `<button class="btn acc" data-a="printCert">طباعة / تصدير PDF</button>` : ""}
@@ -1983,7 +1998,7 @@ function cert() {
   return shell(USER_NAV, body);
 }
 
-/* 6. Active Test View (Locked Answers, Autosave, Multi-Type) */
+/* 6. Active Test View */
 const fmt = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 
 function test() {
@@ -2052,7 +2067,7 @@ function test() {
   </div>`;
 }
 
-/* 7. Post-Test Review Mode (Unlocked Only After Submission) */
+/* 7. Post-Test Review Mode */
 function result() {
   const r = S.rv;
   return `
@@ -2089,87 +2104,6 @@ function result() {
       }).join("")}
     </div>
   </div>`;
-}
-
-/* حساب بيانات نواتج التعلم مقسّمة حسب كل تخصص + بطاقة اختبار السمات لجميع التخصصات */
-function computeLearningOutcomesByCategory(traineesList) {
-  const topicToCat = {};
-  [...MAJORS, PERS].forEach(cat => {
-    (S.Q[cat] || []).forEach(q => {
-      if (q.topic) topicToCat[q.topic] = cat;
-    });
-  });
-
-  // 1. بطاقات التخصصات الخمسة (نواتج التعلم التخصصية لكل تخصص)
-  const majorCards = MAJORS.map(m => {
-    const map = {};
-    (S.Q[m] || []).forEach(q => {
-      if (q.topic && !map[q.topic]) map[q.topic] = { topic: q.topic, category: m, correct: 0, total: 0, students: 0 };
-    });
-    traineesList.filter(tr => tr.major === m).forEach(tr => {
-      Object.entries(tr.topicStats || {}).forEach(([topic, st]) => {
-        const cat = topicToCat[topic] || m;
-        if (cat !== m) return;
-        if (!map[topic]) map[topic] = { topic, category: m, correct: 0, total: 0, students: 0 };
-        map[topic].correct += Number(st.correct) || 0;
-        map[topic].total += Number(st.total) || 0;
-        map[topic].students += 1;
-      });
-    });
-    const rows = Object.values(map)
-      .map(o => ({ ...o, rate: o.total ? Math.round((o.correct / o.total) * 100) : null }))
-      .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
-    const measured = rows.filter(r => r.rate != null);
-    const avgRate = measured.length ? Math.round(measured.reduce((s, r) => s + r.rate, 0) / measured.length) : null;
-    return { key: m, title: m, subtitle: `نواتج التعلم التخصصية — ${m}`, rows, avgRate };
-  });
-
-  // 2. بطاقة اختبار السمات الشخصية (تشمل بيانات هذا الاختبار لجميع التخصصات)
-  const persMap = {};
-  (S.Q[PERS] || []).forEach(q => {
-    if (q.topic && !persMap[q.topic]) {
-      persMap[q.topic] = { topic: q.topic, category: PERS, correct: 0, total: 0, students: 0, byMajor: {} };
-    }
-  });
-  traineesList.forEach(tr => {
-    Object.entries(tr.topicStats || {}).forEach(([topic, st]) => {
-      const cat = topicToCat[topic];
-      if (cat !== PERS) return;
-      if (!persMap[topic]) {
-        persMap[topic] = { topic, category: PERS, correct: 0, total: 0, students: 0, byMajor: {} };
-      }
-      persMap[topic].correct += Number(st.correct) || 0;
-      persMap[topic].total += Number(st.total) || 0;
-      persMap[topic].students += 1;
-      const mName = tr.major || "غير محدد";
-      if (!persMap[topic].byMajor[mName]) persMap[topic].byMajor[mName] = { correct: 0, total: 0 };
-      persMap[topic].byMajor[mName].correct += Number(st.correct) || 0;
-      persMap[topic].byMajor[mName].total += Number(st.total) || 0;
-    });
-  });
-
-  const persRows = Object.values(persMap)
-    .map(o => ({ ...o, rate: o.total ? Math.round((o.correct / o.total) * 100) : null }))
-    .sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
-  const persMeasured = persRows.filter(r => r.rate != null);
-  const persAvg = persMeasured.length ? Math.round(persMeasured.reduce((s, r) => s + r.rate, 0) / persMeasured.length) : null;
-
-  const persByMajorSummary = MAJORS.map(m => {
-    const list = traineesList.filter(tr => tr.major === m && tr.bestPersonalityScore != null);
-    const val = list.length ? Math.round(list.reduce((s, tr) => s + tr.bestPersonalityScore, 0) / list.length) : null;
-    return { major: m, avg: val, count: list.length };
-  });
-
-  const personalityCard = {
-    key: PERS,
-    title: PERS,
-    subtitle: "نواتج التعلم السلوكية والمهارية لجميع التخصصات",
-    rows: persRows,
-    avgRate: persAvg,
-    byMajorSummary: persByMajorSummary
-  };
-
-  return { majorCards, personalityCard, allCards: [...majorCards, personalityCard] };
 }
 
 /* 8. Admin Dashboard */
@@ -2219,14 +2153,14 @@ function admin() {
   let b = "";
 
   if (S.tab == "stats") {
-    const avgMaj = avg("bestMajorScore");
-    const avgPer = avg("bestPersonalityScore");
-    const donePct = d.length ? Math.round(done / d.length * 100) : 0;
+    const avgM = avg("bestMajorScore");
+    const avgP = avg("bestPersonalityScore");
+    const compPct = d.length ? Math.round(done / d.length * 100) : 0;
     const kpis = [
-      ["إجمالي المتدربين", d.length, "ضمن الفترة المحددة", ICO.users, null],
-      ["أكملوا الاختبارين", done, `${donePct}% نسبة الإنجاز`, ICO.award, donePct],
-      ["متوسط التخصص", avgMaj + "%", "أعلى درجات التخصص", ICO.chart, avgMaj],
-      ["متوسط السمات", avgPer + "%", "أعلى درجات السمات", ICO.sparkles, avgPer]
+      ["إجمالي المتدربين", d.length, "ضمن الفترة المحددة", ICO.users, "var(--ink)"],
+      ["أكملوا الاختبارين", done, `${compPct}% نسبة الإنجاز`, ICO.award, pctColor(compPct)],
+      ["متوسط التخصص", avgM + "%", "أعلى درجات التخصص", ICO.chart, pctColor(avgM)],
+      ["متوسط السمات", avgP + "%", "أعلى درجات السمات", ICO.sparkles, pctColor(avgP)]
     ];
 
     b = `
@@ -2250,8 +2184,8 @@ function admin() {
         ${kpis.map((x, idx) => `
           <div class="kpi-tile" style="--stagger:${idx}">
             <div class="kpi-top"><span>${x[0]}</span><div class="kpi-ico">${x[3]}</div></div>
-            <div class="kpi-val skel-target" style="${x[4] != null && String(x[1]).includes('%') ? 'color:' + pctColor(x[4]) : ''}">${x[1]}</div>
-            <div class="kpi-trend" style="color:${x[4] != null ? pctColor(x[4]) : 'var(--mut)'}">${x[2]}</div>
+            <div class="kpi-val skel-target" style="color:${x[4]}">${x[1]}</div>
+            <div class="kpi-trend neu">${x[2]}</div>
           </div>
         `).join("")}
       </div>
@@ -2283,7 +2217,7 @@ function admin() {
 
         <div class="card c6" style="--stagger:5">
           <div class="card-head">
-            <div><div class="card-title">المتوسط العام حسب التخصص</div><div class="m">أداء التخصصات الخمسة في اختبار السمات</div></div>
+            <div><div class="card-title">المتوسط العام حسب التخصص — اختبار السمات</div><div class="m">أداء التخصصات الخمسة في اختبار السمات الشخصية</div></div>
           </div>
           <div class="skel-target">
             ${MAJORS.map(m => {
@@ -2336,14 +2270,16 @@ function admin() {
             <table>
               <thead><tr><th>السؤال</th><th>المحور</th><th>المحاولات</th><th>نسبة الخطأ</th></tr></thead>
               <tbody>
-                ${hardestDisplay.map(h => `
+                ${hardestDisplay.map(h => {
+                  const accRate = Math.max(0, 100 - h.missRate);
+                  return `
                   <tr>
                     <td><b>${e(h.q)}</b></td>
                     <td class="m">${e(h.topic || h.category || "عام")}</td>
                     <td>${h.attempts}</td>
-                    <td><span class="status-pill" style="background:${pctBg(100 - h.missRate)};color:${pctColor(100 - h.missRate)}">${h.missRate}%</span></td>
-                  </tr>
-                `).join("")}
+                    <td><span class="status-pill" style="background:${pctBg(accRate)};color:${pctColor(accRate)}">${h.missRate}%</span></td>
+                  </tr>`;
+                }).join("")}
               </tbody>
             </table>
           ` : `<p class="m">ستظهر أصعب الأسئلة هنا تلقائياً فور إتمام أول اختبار.</p>`}
@@ -2353,126 +2289,180 @@ function admin() {
   }
 
   if (S.tab == "outcomes") {
-    const { majorCards, personalityCard, allCards } = computeLearningOutcomesByCategory(d);
-    const flatMeasured = allCards.flatMap(c => c.rows).filter(r => r.rate != null);
-    const totalOutcomesCount = allCards.reduce((s, c) => s + c.rows.length, 0);
-    const avgOutcome = flatMeasured.length
-      ? Math.round(flatMeasured.reduce((s, r) => s + r.rate, 0) / flatMeasured.length)
-      : 0;
-    const highOutcomes = flatMeasured.filter(r => r.rate >= 80).length;
-    const lowOutcomes = flatMeasured.filter(r => r.rate < 60).length;
+    const buildMajorOutcomes = m => {
+      const mTrainees = d.filter(x => x.major === m);
+      const tMap = {};
+      (S.Q[m] || []).forEach(q => {
+        const tp = q.topic || m;
+        if (!tMap[tp]) tMap[tp] = { topic: tp, correct: 0, total: 0 };
+      });
+      mTrainees.forEach(tr => {
+        Object.entries(tr.topicStats || {}).forEach(([tp, st]) => {
+          if (tMap[tp] || (S.Q[m] || []).length === 0) {
+            if (!tMap[tp]) tMap[tp] = { topic: tp, correct: 0, total: 0 };
+            tMap[tp].correct += st.correct || 0;
+            tMap[tp].total += st.total || 0;
+          }
+        });
+      });
+      const rows = Object.values(tMap).map(o => ({
+        ...o,
+        pct: o.total ? Math.round((o.correct / o.total) * 100) : null
+      })).sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1));
+      const measured = rows.filter(x => x.pct != null);
+      const avgPct = measured.length ? Math.round(measured.reduce((s, x) => s + x.pct, 0) / measured.length) : null;
+      return { major: m, traineesCount: mTrainees.length, rows, avgPct };
+    };
 
-    const visibleCards = S.outcomeMajor === "all"
-      ? allCards
-      : allCards.filter(c => c.key === S.outcomeMajor);
+    const persTopicsSet = new Set((S.Q[PERS] || []).map(q => q.topic || PERS));
+    const persByMajor = MAJORS.map(m => {
+      const mTrainees = d.filter(x => x.major === m);
+      const tested = mTrainees.filter(x => x.bestPersonalityScore != null);
+      let corr = 0, tot = 0;
+      mTrainees.forEach(tr => {
+        Object.entries(tr.topicStats || {}).forEach(([tp, st]) => {
+          if (persTopicsSet.has(tp) || tp === PERS) {
+            corr += st.correct || 0;
+            tot += st.total || 0;
+          }
+        });
+      });
+      const avgScore = tested.length ? Math.round(tested.reduce((s, x) => s + x.bestPersonalityScore, 0) / tested.length) : null;
+      const achPct = tot ? Math.round((corr / tot) * 100) : avgScore;
+      return {
+        major: m,
+        traineesCount: tested.length,
+        correct: corr,
+        total: tot,
+        avgScore,
+        pct: achPct
+      };
+    });
+
+    const majorCardsData = MAJORS.map(buildMajorOutcomes);
+    const allOutcomeRows = majorCardsData.flatMap(mc => mc.rows);
+    const measuredAll = allOutcomeRows.filter(x => x.pct != null);
+    const avgOutcomePct = measuredAll.length ? Math.round(measuredAll.reduce((s, x) => s + x.pct, 0) / measuredAll.length) : 0;
+    const achievedCount = measuredAll.filter(x => x.pct >= 70).length;
 
     b = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">نواتج التعلم ومؤشرات التحقق</h1>
-          <p class="page-sub">بطاقات مستقلة لنواتج التعلم لكل تخصص، وبطاقة شاملة لاختبار السمات لجميع التخصصات</p>
+          <h1 class="page-title">نواتج التعلم</h1>
+          <p class="page-sub">سجل نواتج التعلم ومؤشرات التحقق لكل تخصص واختبار السمات الشخصية</p>
         </div>
         <div class="head-tools">
-          <select id="outMajor" class="in" style="width:auto;min-width:190px;margin:0;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700">
-            <option value="all" ${S.outcomeMajor === "all" ? "selected" : ""}>عرض جميع البطاقات</option>
-            ${MAJORS.map(m => `<option value="${e(m)}" ${S.outcomeMajor === m ? "selected" : ""}>${e(m)}</option>`).join("")}
-            <option value="${PERS}" ${S.outcomeMajor === PERS ? "selected" : ""}>${PERS} (جميع التخصصات)</option>
-          </select>
-          <button class="btn ghost" data-a="openOutcomeExport" data-v="csv">تصدير نواتج التعلم (CSV)</button>
-          <button class="btn acc" data-a="openOutcomeExport" data-v="pdf">تصدير نواتج التعلم (PDF)</button>
+          <button class="btn ghost" data-a="askExportOutcomes" data-v="csv">تصدير نواتج التعلم (CSV)</button>
+          <button class="btn acc" data-a="askExportOutcomes" data-v="pdf">تصدير نواتج التعلم (PDF)</button>
         </div>
       </div>
 
       <div class="kpi-grid kpi-grid-4" style="margin-bottom:18px">
         <div class="kpi-tile" style="--stagger:0">
-          <div class="kpi-top"><span>إجمالي نواتج التعلم</span><div class="kpi-ico">${ICO.outcomes}</div></div>
-          <div class="kpi-val skel-target">${totalOutcomesCount}</div>
-          <div class="kpi-trend neu">عبر 5 تخصصات والسمات</div>
+          <div class="kpi-top"><span>نواتج التعلم المرصودة</span><div class="kpi-ico">${ICO.outcomes}</div></div>
+          <div class="kpi-val skel-target">${allOutcomeRows.length}</div>
+          <div class="kpi-trend neu">عبر التخصصات الخمسة</div>
         </div>
         <div class="kpi-tile" style="--stagger:1">
           <div class="kpi-top"><span>متوسط تحقق النواتج</span><div class="kpi-ico">${ICO.chart}</div></div>
-          <div class="kpi-val skel-target" style="color:${pctColor(avgOutcome)}">${avgOutcome}%</div>
-          <div class="kpi-trend" style="color:${pctColor(avgOutcome)}">${pctLevelLabel(avgOutcome)}</div>
+          <div class="kpi-val skel-target" style="color:${measuredAll.length ? pctColor(avgOutcomePct) : "var(--mut)"}">${measuredAll.length ? avgOutcomePct + "%" : "--"}</div>
+          <div class="kpi-trend neu">نسبة الإجابات الصحيحة</div>
         </div>
         <div class="kpi-tile" style="--stagger:2">
-          <div class="kpi-top"><span>نواتج متميزة (80% فأعلى)</span><div class="kpi-ico">${ICO.check}</div></div>
-          <div class="kpi-val skel-target" style="color:#16a34a">${highOutcomes}</div>
-          <div class="kpi-trend" style="color:#16a34a">تحقق مرتفع</div>
+          <div class="kpi-top"><span>نواتج محققة (≥ 70%)</span><div class="kpi-ico">${ICO.check}</div></div>
+          <div class="kpi-val skel-target" style="color:#16a34a">${achievedCount}</div>
+          <div class="kpi-trend neu">من أصل ${measuredAll.length} ناتج مقاس</div>
         </div>
         <div class="kpi-tile" style="--stagger:3">
-          <div class="kpi-top"><span>نواتج تحتاج تحسين (&lt;60%)</span><div class="kpi-ico">${ICO.clock}</div></div>
-          <div class="kpi-val skel-target" style="color:${lowOutcomes ? '#dc2626' : '#16a34a'}">${lowOutcomes}</div>
-          <div class="kpi-trend" style="color:${lowOutcomes ? '#dc2626' : '#16a34a'}">${lowOutcomes ? "تتطلب خطة دعم" : "لا توجد نواتج متعثرة"}</div>
+          <div class="kpi-top"><span>تحتاج تحسين (&lt; 70%)</span><div class="kpi-ico">${ICO.db}</div></div>
+          <div class="kpi-val skel-target" style="color:${measuredAll.length - achievedCount > 0 ? "#dc2626" : "#16a34a"}">${measuredAll.length - achievedCount}</div>
+          <div class="kpi-trend neu">تتطلب دعم تدريبي</div>
         </div>
       </div>
 
-      <!-- بطاقات مستقلة لكل تخصص + بطاقة اختبار السمات لجميع التخصصات -->
       <div class="bento">
-        ${visibleCards.map((cardItem, idx) => {
-          const isPersCard = cardItem.key === PERS;
-          return `
-          <div class="card ${isPersCard ? "" : "c6"}" style="--stagger:${idx + 4};border-top:4px solid ${cardItem.avgRate != null ? pctColor(cardItem.avgRate) : (MAJOR_COLORS[cardItem.key] || '#4C8EA7')}">
+        ${majorCardsData.map((mc, idx) => `
+          <div class="card c6" style="--stagger:${idx + 4}">
             <div class="card-head">
               <div>
-                <div class="card-title">${e(cardItem.title)}</div>
-                <div class="m">${e(cardItem.subtitle)}</div>
+                <div class="card-title">نواتج التعلم — ${e(mc.major)}</div>
+                <div class="m">عدد المتدربين: ${mc.traineesCount}</div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px">
-                ${cardItem.avgRate != null ? pctBadge(cardItem.avgRate) : `<span class="status-pill wait">لم يُقَس بعد</span>`}
-                <button class="btn ghost" style="padding:5px 12px;font-size:12px" data-a="exportOutcomeDirect" data-v="${e(cardItem.key)}|pdf">PDF</button>
-              </div>
+              <span class="status-pill" style="background:${pctBg(mc.avgPct)};color:${pctColor(mc.avgPct)}">
+                ${mc.avgPct != null ? "المتوسط: " + mc.avgPct + "%" : "غير مقاس"}
+              </span>
             </div>
-
-            ${isPersCard && cardItem.byMajorSummary ? `
-              <div style="margin-bottom:16px;padding:12px 14px;border-radius:14px;background:var(--surface-2);border:1px solid var(--bd)">
-                <div style="font-size:12.5px;font-weight:800;margin-bottom:10px;color:var(--ink)">أداء التخصصات الخمسة في اختبار السمات الشخصية:</div>
-                <div class="majors-avg-grid">
-                  ${cardItem.byMajorSummary.map(ms => `
-                    <div style="background:var(--surface);border:1px solid var(--bd);border-radius:12px;padding:10px;text-align:center">
-                      <div style="font-size:12px;font-weight:700;margin-bottom:4px">${e(ms.major)}</div>
-                      <div style="font-size:20px;font-weight:900;color:${pctColor(ms.avg)}">${ms.avg != null ? ms.avg + "%" : "--"}</div>
-                      <div class="m" style="font-size:11px">${ms.count} متدرب</div>
-                    </div>
-                  `).join("")}
-                </div>
-              </div>
-            ` : ""}
-
-            <div class="skel-target" style="overflow-x:auto">
-              ${cardItem.rows.length ? `
+            ${mc.rows.length ? `
+              <div class="skel-target" style="overflow-x:auto">
                 <table>
                   <thead>
                     <tr>
                       <th>ناتج التعلم / المحور</th>
-                      <th>المتدربون</th>
-                      <th>الصحيحة</th>
-                      <th style="min-width:130px">نسبة التحقق</th>
-                      <th>المستوى</th>
+                      <th>الصحيحة / الكلي</th>
+                      <th>نسبة التحقق</th>
+                      <th>التقييم</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${cardItem.rows.map(o => `
+                    ${mc.rows.map(o => `
                       <tr>
                         <td><b>${e(o.topic)}</b></td>
-                        <td>${o.students}</td>
-                        <td><b>${o.correct}</b> <span class="m">/ ${o.total}</span></td>
+                        <td class="m">${o.total ? `${o.correct} / ${o.total}` : "0 / 0"}</td>
                         <td>
-                          ${o.rate != null ? `
-                            <div style="display:flex;align-items:center;gap:8px">
-                              <div class="bar" style="flex:1"><i style="width:${o.rate}%;background:${pctColor(o.rate)}"></i></div>
-                              <b style="color:${pctColor(o.rate)};min-width:36px">${o.rate}%</b>
-                            </div>
-                          ` : `<span class="m">—</span>`}
+                          <div style="display:flex;align-items:center;gap:8px;min-width:110px">
+                            <div class="bar" style="flex:1"><i style="width:${o.pct ?? 0}%;background:${pctColor(o.pct)}"></i></div>
+                            <b style="color:${pctColor(o.pct)};min-width:34px">${o.pct != null ? o.pct + "%" : "--"}</b>
+                          </div>
                         </td>
-                        <td><span class="status-pill" style="background:${pctBg(o.rate)};color:${pctColor(o.rate)}">${pctLevelLabel(o.rate)}</span></td>
+                        <td><span class="status-pill" style="background:${pctBg(o.pct)};color:${pctColor(o.pct)}">${pctLevelLabel(o.pct)}</span></td>
                       </tr>
                     `).join("")}
                   </tbody>
                 </table>
-              ` : `<p class="m" style="padding:16px 0;text-align:center">لا توجد نواتج مسجلة لهذا القسم بعد.</p>`}
+              </div>
+            ` : `<p class="m">لا توجد نواتج تعلم مسجلة لهذا التخصص بعد.</p>`}
+          </div>
+        `).join("")}
+
+        <!-- بطاقة مستقلة لاختبار السمات الشخصية تشمل بيانات جميع التخصصات -->
+        <div class="card c6" style="--stagger:9">
+          <div class="card-head">
+            <div>
+              <div class="card-title">نواتج التعلم — اختبار السمات الشخصية (جميع التخصصات)</div>
+              <div class="m">مقارنة أداء التخصصات الخمسة في اختبار السمات الشخصية</div>
             </div>
-          </div>`;
-        }).join("")}
+            <span class="status-pill acc">اختبار السمات</span>
+          </div>
+          <div class="skel-target" style="overflow-x:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>التخصص</th>
+                  <th>المتدربون</th>
+                  <th>متوسط الدرجة</th>
+                  <th>نسبة التحقق</th>
+                  <th>التقييم</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${persByMajor.map(pm => `
+                  <tr>
+                    <td><b>${e(pm.major)}</b></td>
+                    <td class="m">${pm.traineesCount}</td>
+                    <td>${pctBadge(pm.avgScore)}</td>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:8px;min-width:110px">
+                        <div class="bar" style="flex:1"><i style="width:${pm.pct ?? 0}%;background:${pctColor(pm.pct)}"></i></div>
+                        <b style="color:${pctColor(pm.pct)};min-width:34px">${pm.pct != null ? pm.pct + "%" : "--"}</b>
+                      </div>
+                    </td>
+                    <td><span class="status-pill" style="background:${pctBg(pm.pct)};color:${pctColor(pm.pct)}">${pctLevelLabel(pm.pct)}</span></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -2523,7 +2513,7 @@ function admin() {
       <div class="card" id="report-area" style="--stagger:0">
         <div class="report-banner">
           <div>
-            <div style="font-size:12px;opacity:0.92;font-weight:700">منصة ماهر لاختبار جودة المخرجات التدريبية · ${CFG.COLLEGE_NAME}</div>
+            <div style="font-size:12px;opacity:0.92;font-weight:700">منصة ماهر لاختبار جودة المخرجات التدريبية</div>
             <h2 style="font-size:22px;font-weight:900;margin:2px 0">التقرير الشامل لأداء التخصصات والمتدربين</h2>
             <div style="font-size:12px;opacity:0.92">تاريخ التقرير: ${new Date().toLocaleDateString("ar-SA")} · الفترة: ${filterLabel} · النطاق: ${e(majorScopeLabel)} · الفرز: ${sortLabel}${S.reportIncludeDeleted ? " · يشمل المحذوفين" : ""}</div>
           </div>
@@ -2539,13 +2529,13 @@ function admin() {
             <div style="font-size:11.5px;color:#636366">أكملوا الاختبارين</div>
             <div style="font-size:20px;font-weight:900;color:#16a34a">${r.filter(x => x.bestMajorScore != null && x.bestPersonalityScore != null).length}</div>
           </div>
-          <div class="report-kpi" style="border-top:3px solid ${pctColor(avgOf(r, 'bestMajorScore'))}">
+          <div class="report-kpi" style="border-top:3px solid ${pctColor(avgOf(r, "bestMajorScore"))}">
             <div style="font-size:11.5px;color:#636366">متوسط التخصص</div>
-            <div style="font-size:20px;font-weight:900;color:${pctColor(avgOf(r, 'bestMajorScore'))}">${avgOf(r, "bestMajorScore")}%</div>
+            <div style="font-size:20px;font-weight:900;color:${pctColor(avgOf(r, "bestMajorScore"))}">${avgOf(r, "bestMajorScore")}%</div>
           </div>
-          <div class="report-kpi" style="border-top:3px solid ${pctColor(avgOf(r, 'bestPersonalityScore'))}">
+          <div class="report-kpi" style="border-top:3px solid ${pctColor(avgOf(r, "bestPersonalityScore"))}">
             <div style="font-size:11.5px;color:#636366">متوسط السمات</div>
-            <div style="font-size:20px;font-weight:900;color:${pctColor(avgOf(r, 'bestPersonalityScore'))}">${avgOf(r, "bestPersonalityScore")}%</div>
+            <div style="font-size:20px;font-weight:900;color:${pctColor(avgOf(r, "bestPersonalityScore"))}">${avgOf(r, "bestPersonalityScore")}%</div>
           </div>
         </div>
 
@@ -2557,7 +2547,7 @@ function admin() {
               const avgM = avgOf(listM, "bestMajorScore");
               const avgP = avgOf(listM, "bestPersonalityScore");
               const doneM = listM.filter(x => x.bestMajorScore != null && x.bestPersonalityScore != null).length;
-              const col = listM.length ? pctColor(avgM) : "#636366";
+              const col = listM.length ? pctColor(avgM) : "#808285";
               return `
                 <div style="margin-bottom:10px">
                   <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:4px;gap:8px;flex-wrap:wrap">
@@ -2565,7 +2555,7 @@ function admin() {
                       <i style="width:9px;height:9px;border-radius:3px;background:${col};display:inline-block"></i>
                       ${m} <span style="color:#636366;font-weight:500">(${listM.length} متدرب · مكتمل ${doneM})</span>
                     </span>
-                    <span><span style="color:${pctColor(avgM)}">تخصص: ${avgM}%</span> · <span style="color:${pctColor(avgP)}">سمات: ${avgP}%</span></span>
+                    <span><b style="color:${pctColor(avgM)}">تخصص: ${avgM}%</b> · <b style="color:${pctColor(avgP)}">سمات: ${avgP}%</b></span>
                   </div>
                   <div class="bar"><i style="width:${avgM}%;background:${col}"></i></div>
                 </div>`;
@@ -2631,9 +2621,9 @@ function admin() {
             </thead>
             <tbody>
               ${r.length ? r.map(x => {
-                const overall = (x.bestMajorScore != null && x.bestPersonalityScore != null)
-                  ? Math.round((x.bestMajorScore + x.bestPersonalityScore) / 2) + "%"
-                  : "--";
+                const overallNum = (x.bestMajorScore != null && x.bestPersonalityScore != null)
+                  ? Math.round((x.bestMajorScore + x.bestPersonalityScore) / 2)
+                  : null;
                 const statusBadge = x.deleted
                   ? `<span class="status-pill bad">محذوف</span>`
                   : x.suspended
@@ -2646,7 +2636,7 @@ function admin() {
                   <td><span style="display:inline-flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${MAJOR_COLORS[x.major] || '#4C8EA7'};display:inline-block"></i>${e(x.major)}</span></td>
                   <td>${pctBadge(x.bestMajorScore)}</td>
                   <td>${pctBadge(x.bestPersonalityScore)}</td>
-                  <td><b style="color:${overall !== '--' ? pctColor(parseInt(overall, 10)) : 'var(--mut)'}">${overall}</b></td>
+                  <td><b style="color:${pctColor(overallNum)}">${overallNum != null ? overallNum + "%" : "--"}</b></td>
                   <td>${x.triesUsed} / ${CFG.MAX_TRIES}</td>
                   <td>${statusBadge}</td>
                   <td style="font-size:12px">${cno(x) || "--"}</td>
@@ -2656,8 +2646,8 @@ function admin() {
                         <button class="btn ghost" style="padding:4px 10px;font-size:11.5px" data-a="restoreTrainee" data-v="${e(x.id)}">استعادة</button>
                       ` : `
                         <button class="btn ghost" style="padding:4px 10px;font-size:11.5px" data-a="toggleSusp" data-v="${e(x.id)}">${x.suspended ? "تفعيل" : "إيقاف"}</button>
+                        <button class="btn ghost" style="padding:4px 10px;font-size:11.5px" data-a="askEditTrainee" data-v="${e(x.id)}">تعديل الدخول</button>
                         <button class="btn danger" style="padding:4px 10px;font-size:11.5px" data-a="askDelTrainee" data-v="${e(x.id)}">حذف</button>
-                        <button class="btn ghost" style="padding:4px 10px;font-size:11.5px" data-a="openEditTraineeCreds" data-v="${e(x.id)}">تعديل الدخول</button>
                       `}
                     </div>
                   </td>
@@ -2668,6 +2658,7 @@ function admin() {
         </div>
       </div>
 
+      <!-- جدول مستقل للمتدربين المحذوفين (للمرجعية) -->
       <div class="card no-print" style="margin-top:18px;--stagger:1">
         <div class="card-head">
           <div>
@@ -2742,7 +2733,7 @@ function admin() {
               ${[...MAJORS, PERS].map(m => `
                 <tr>
                   <td><b>${m}</b></td>
-                  <td><span class="status-pill done">${(S.Q[m] || []).length} سؤال</span></td>
+                  <td><span class="status-pill ${(S.Q[m] || []).length ? "done" : "wait"}">${(S.Q[m] || []).length} سؤال</span></td>
                   <td>
                     <button class="btn ghost" style="padding:5px 12px;font-size:12px" data-a="askResetBank" data-v="${e(m)}">إعادة ضبط</button>
                   </td>
@@ -2839,57 +2830,48 @@ function admin() {
   }
 
   if (S.tab == "settings" && isSuper) {
-    const isEditingSuper = S.credTarget === "super";
-    const selectedSub = !isEditingSuper ? S.subAdmins.find(sa => sa.username === S.credTarget) : null;
-    const defaultEditUsername = isEditingSuper ? (S.admin?.username || S.superCreds.username || "admin") : (selectedSub?.username || "");
+    const selectedTarget = S.credTarget || "super";
+    const isSuperTarget = selectedTarget === "super";
+    const defaultTargetUser = isSuperTarget ? (S.admin?.username || "admin") : selectedTarget;
 
     b = `
       <div class="page-head">
-        <div><h1 class="page-title">الإعدادات</h1><p class="page-sub">إدارة بيانات الدخول، الحسابات الفرعية، والربط السحابي للمنصة</p></div>
+        <div><h1 class="page-title">الإعدادات</h1><p class="page-sub">إدارة بيانات الدخول، الحسابات الفرعية للمشرفين، والربط السحابي للمنصة</p></div>
       </div>
       <div class="bento">
-        <!-- بطاقة تعديل بيانات الدخول لمسؤول النظام والمشرفين الفرعيين -->
-        <div class="card c6" style="--stagger:0">
+        <div class="card" style="--stagger:0">
           <div class="card-head">
             <div>
-              <div class="card-title">تعديل بيانات الدخول</div>
-              <div class="m">تحديث اسم المستخدم أو كلمة المرور لمسؤول النظام أو أحد المشرفين الفرعيين</div>
+              <div class="card-title">تعديل بيانات الدخول (مسؤول النظام والمشرفين الفرعيين)</div>
+              <div class="m">اختر الحساب المستهدف لتحديث اسم المستخدم أو كلمة المرور (تُحفظ مشفّرة بـ SHA-256 في الخادم)</div>
             </div>
           </div>
-          <form data-f="editAdminCreds">
-            <label class="m" style="font-weight:700">الحساب المستهدف</label>
-            <select class="in" id="credTargetSel" name="target">
-              <option value="super" ${isEditingSuper ? "selected" : ""}>مسؤول النظام الرئيسي (${e(S.admin?.username || S.superCreds.username || "admin")})</option>
-              ${S.subAdmins.map(sa => `<option value="${e(sa.username)}" ${S.credTarget === sa.username ? "selected" : ""}>مشرف فرعي: ${e(sa.username)}</option>`).join("")}
-            </select>
-
-            <label class="m" style="font-weight:700;display:block;margin-top:8px">اسم المستخدم الجديد</label>
-            <input class="in" name="newUsername" value="${e(defaultEditUsername)}" placeholder="اسم المستخدم" required>
-
-            <label class="m" style="font-weight:700;display:block;margin-top:8px">كلمة المرور الجديدة (اتركها فارغة للإبقاء على الحالية)</label>
-            <input class="in" name="newPassword" type="password" placeholder="••••••" minlength="4">
-
-            <button class="btn acc" style="width:100%;margin-top:10px">حفظ بيانات الدخول</button>
+          <form data-f="editAdminCreds" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end">
+            <div>
+              <label class="m" style="font-weight:700">الحساب المستهدف</label>
+              <select class="in" name="target" id="credTargetSel" style="margin-bottom:0">
+                <option value="super" ${isSuperTarget ? "selected" : ""}>مسؤول النظام الرئيسي (${e(S.admin?.username || "admin")})</option>
+                ${S.subAdmins.map(sa => `<option value="${e(sa.username)}" ${selectedTarget === sa.username ? "selected" : ""}>مشرف فرعي: ${e(sa.username)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="m" style="font-weight:700">اسم المستخدم الجديد</label>
+              <input class="in" name="newUsername" autocapitalize="none" autocorrect="off" spellcheck="false" value="${e(defaultTargetUser)}" required style="margin-bottom:0">
+            </div>
+            <div>
+              <label class="m" style="font-weight:700">كلمة المرور الجديدة</label>
+              <input class="in" name="newPassword" type="password" placeholder="اتركها فارغة للإبقاء على الحالية" minlength="4" style="margin-bottom:0">
+            </div>
+            <div>
+              <button class="btn acc" style="width:100%;padding:11px 18px">حفظ بيانات الدخول</button>
+            </div>
           </form>
         </div>
 
-        <!-- بطاقة الربط السحابي -->
-        <div class="card c6" style="--stagger:1">
-          <div class="card-head">
-            <div>
-              <div class="card-title">الربط السحابي (Google Sheets)</div>
-              <div class="m">مزامنة بيانات المتدربين والأسئلة والإعدادات عبر جميع الأجهزة</div>
-            </div>
-          </div>
-          <input class="in" id="cu" dir="ltr" value="${e(S.url)}" placeholder="https://script.google.com/macros/s/.../exec">
-          <button class="btn acc" style="margin-top:10px" data-a="cloud">حفظ ومزامنة البيانات الآن</button>
-        </div>
-
-        <!-- بطاقة إنشاء حساب مشرف فرعي -->
-        <div class="card c5" style="--stagger:2">
+        <div class="card c5" style="--stagger:1">
           <div class="card-head"><div class="card-title">إنشاء حساب مشرف فرعي</div></div>
           <form data-f="subadmin">
-            <input class="in" name="u" placeholder="اسم المستخدم" required>
+            <input class="in" name="u" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="اسم المستخدم" required>
             <input class="in" name="p" type="password" placeholder="كلمة المرور (6 أحرف فأكثر)" minlength="6" required>
             <div style="display:grid;gap:8px;margin:12px 0">
               ${SUBADMIN_PERMS.map(p => `<label class="switch"><input type="checkbox" name="perm_${p[0]}"><span>${p[1]}</span></label>`).join("")}
@@ -2898,8 +2880,7 @@ function admin() {
           </form>
         </div>
 
-        <!-- بطاقة الحسابات الفرعية المسجلة -->
-        <div class="card c7" style="--stagger:3">
+        <div class="card c7" style="--stagger:2">
           <div class="card-head"><div class="card-title">الحسابات الفرعية المسجلة (${S.subAdmins.length})</div></div>
           ${S.subAdmins.length ? `
             <table>
@@ -2916,6 +2897,19 @@ function admin() {
             </table>
           ` : `<p class="m">لا توجد حسابات فرعية مسجلة حالياً.</p>`}
         </div>
+
+        <div class="card" style="--stagger:3">
+          <div class="card-head">
+            <div>
+              <div class="card-title">الربط السحابي (Google Sheets)</div>
+              <div class="m">مزامنة بيانات المتدربين والأسئلة والإعدادات عبر جميع الأجهزة</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+            <input class="in" id="cu" dir="ltr" value="${e(S.url)}" placeholder="https://script.google.com/macros/s/.../exec" style="flex:1;min-width:260px;margin:0">
+            <button class="btn acc" data-a="cloud">حفظ ومزامنة البيانات الآن</button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -2923,191 +2917,47 @@ function admin() {
   return shell(NA, b, "لوحة تحكم الإدارة", true);
 }
 
-/* بناء تقرير نواتج التعلم القابل للتصدير (PDF / CSV) حسب النطاق المحدد */
-function buildOutcomesPrintableHTML(scope) {
-  const activeTrainees = S.db.filter(x => !x.deleted);
-  const { allCards } = computeLearningOutcomesByCategory(activeTrainees);
-  const targetCards = scope === "all" ? allCards : allCards.filter(c => c.key === scope);
-  const scopeTitle = scope === "all" ? "تقرير شامل لجميع التخصصات واختبار السمات" : `تقرير نواتج التعلم — ${scope}`;
-  const flatMeasured = targetCards.flatMap(c => c.rows).filter(r => r.rate != null);
-  const totalCount = targetCards.reduce((s, c) => s + c.rows.length, 0);
-  const avgRate = flatMeasured.length ? Math.round(flatMeasured.reduce((s, r) => s + r.rate, 0) / flatMeasured.length) : 0;
-  const highCnt = flatMeasured.filter(r => r.rate >= 80).length;
-  const lowCnt = flatMeasured.filter(r => r.rate < 60).length;
-
-  return `
-    <div id="outcomes-print-report" style="background:#ffffff;color:#3E3E3F;padding:6px">
-      <div class="report-banner">
-        <div>
-          <div style="font-size:12px;opacity:0.92;font-weight:700">منصة ماهر لاختبار جودة المخرجات التدريبية · ${CFG.COLLEGE_NAME}</div>
-          <h2 style="font-size:21px;font-weight:900;margin:2px 0">تقرير نواتج التعلم ومؤشرات التحقق</h2>
-          <div style="font-size:12px;opacity:0.92">تاريخ التقرير: ${new Date().toLocaleDateString("ar-SA")} · النطاق: ${e(scopeTitle)}</div>
-        </div>
-        <img src="${e(S.certLogo)}" alt="شعار المنصة" style="height:54px;max-width:160px;object-fit:contain;background:rgba(255,255,255,0.94);padding:6px 10px;border-radius:10px" onerror="this.src='${CFG.DEFAULT_LOGO}'">
-      </div>
-
-      <div class="report-kpis">
-        <div class="report-kpi" style="border-top:3px solid #4C8EA7">
-          <div style="font-size:11.5px;color:#636366">إجمالي نواتج التعلم</div>
-          <div style="font-size:20px;font-weight:900;color:#4C8EA7">${totalCount}</div>
-        </div>
-        <div class="report-kpi" style="border-top:3px solid ${pctColor(avgRate)}">
-          <div style="font-size:11.5px;color:#636366">متوسط تحقق النواتج</div>
-          <div style="font-size:20px;font-weight:900;color:${pctColor(avgRate)}">${avgRate}%</div>
-        </div>
-        <div class="report-kpi" style="border-top:3px solid #16a34a">
-          <div style="font-size:11.5px;color:#636366">نواتج متميزة (≥80%)</div>
-          <div style="font-size:20px;font-weight:900;color:#16a34a">${highCnt}</div>
-        </div>
-        <div class="report-kpi" style="border-top:3px solid #dc2626">
-          <div style="font-size:11.5px;color:#636366">نواتج تحتاج تحسين (&lt;60%)</div>
-          <div style="font-size:20px;font-weight:900;color:#dc2626">${lowCnt}</div>
-        </div>
-      </div>
-
-      <div class="outcome-print-grid">
-        ${targetCards.map(c => `
-          <div class="outcome-print-card" style="border-top:4px solid ${c.avgRate != null ? pctColor(c.avgRate) : '#4C8EA7'};${c.key === PERS ? 'grid-column:1/-1' : ''}">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #ebeff2">
-              <div>
-                <div style="font-size:15px;font-weight:900;color:#3E3E3F">${e(c.title)}</div>
-                <div style="font-size:11.5px;color:#636366">${e(c.subtitle)}</div>
-              </div>
-              <span style="padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800;background:${pctBg(c.avgRate)};color:${pctColor(c.avgRate)}">
-                ${c.avgRate != null ? "المتوسط: " + c.avgRate + "%" : "غير مقاس"}
-              </span>
-            </div>
-
-            ${c.byMajorSummary ? `
-              <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:10px">
-                ${c.byMajorSummary.map(ms => `
-                  <div style="border:1px solid #DCDDDF;border-radius:8px;padding:6px;text-align:center;background:#f8fbfc">
-                    <div style="font-size:10.5px;font-weight:700;color:#3E3E3F">${e(ms.major)}</div>
-                    <div style="font-size:14px;font-weight:900;color:${pctColor(ms.avg)}">${ms.avg != null ? ms.avg + "%" : "--"}</div>
-                  </div>
-                `).join("")}
-              </div>
-            ` : ""}
-
-            <table class="styled-table" style="font-size:12px">
-              <thead>
-                <tr>
-                  <th>ناتج التعلم / المحور</th>
-                  <th>المتدربون</th>
-                  <th>الصحيحة</th>
-                  <th>نسبة التحقق</th>
-                  <th>المستوى</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${c.rows.map(o => `
-                  <tr>
-                    <td><b>${e(o.topic)}</b></td>
-                    <td>${o.students}</td>
-                    <td>${o.correct} / ${o.total}</td>
-                    <td><b style="color:${pctColor(o.rate)}">${o.rate != null ? o.rate + "%" : "--"}</b></td>
-                    <td><span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:${pctBg(o.rate)};color:${pctColor(o.rate)}">${pctLevelLabel(o.rate)}</span></td>
-                  </tr>
-                `).join("")}
-              </tbody>
-            </table>
-          </div>
-        `).join("")}
-      </div>
-    </div>
-  `;
-}
-
-function exportOutcomesCSV(scope) {
-  const activeTrainees = S.db.filter(x => !x.deleted);
-  const { allCards } = computeLearningOutcomesByCategory(activeTrainees);
-  const targetCards = scope === "all" ? allCards : allCards.filter(c => c.key === scope);
-  const rows = [];
-  targetCards.forEach(c => {
-    c.rows.forEach(o => {
-      rows.push([
-        c.title,
-        o.topic,
-        o.students,
-        o.correct,
-        o.total,
-        o.rate != null ? o.rate + "%" : "--",
-        pctLevelLabel(o.rate)
-      ].map(s => `"${String(s).replace(/"/g, '""')}"`).join(","));
-    });
-  });
-  const csv = ["القسم / التخصص,ناتج التعلم,عدد المتدربين,الإجابات الصحيحة,إجمالي الإجابات,نسبة التحقق,مستوى الإتقان", ...rows].join("\n");
-  const l = document.createElement("a");
-  l.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" }));
-  l.download = scope === "all" ? "maher-learning-outcomes-all.csv" : `maher-outcomes-${scope}.csv`;
-  l.click();
-  toast("تم تصدير سجل نواتج التعلم (CSV) بنجاح");
-}
-
-function exportOutcomesPDF(scope) {
-  const root = $("#print-root");
-  if (!root) return;
-  let ps = $("#dynamic-print-page");
-  if (!ps) {
-    ps = document.createElement("style");
-    ps.id = "dynamic-print-page";
-    document.head.appendChild(ps);
-  }
-  ps.textContent = "@page { size: A4 landscape; margin: 10mm !important; }";
-  root.innerHTML = buildOutcomesPrintableHTML(scope);
-  document.body.classList.remove("print-cert", "print-report");
-  document.body.classList.add("print-report");
-  const cleanup = () => {
-    root.innerHTML = "";
-    document.body.classList.remove("print-cert", "print-report");
-    window.removeEventListener("afterprint", cleanup);
-  };
-  window.addEventListener("afterprint", cleanup);
-  requestAnimationFrame(() => setTimeout(() => window.print(), 180));
-}
-
-/* Custom Confirmation & Export Scope Modal */
+/* Custom Confirmation & Edit Modals */
 function modalHtml() {
   if (!S.modal) return "";
-  if (S.modal.type === "editTraineeCreds") {
-    const tr = S.modal.trainee;
+
+  if (S.modal.type === "exportOutcomes") {
+    const scope = S.outcomeExportScope || "all";
+    return `
+    <div class="modal-backdrop">
+      <div class="modal-box">
+        <h3 style="font-size:18px;font-weight:800;margin-bottom:8px">تصدير تقرير نواتج التعلم (${S.modal.format === "pdf" ? "PDF" : "CSV"})</h3>
+        <p class="m" style="line-height:1.7;margin-bottom:14px">اختر نطاق البيانات المطلوب تضمينها في التقرير:</p>
+        <select class="in" id="outScopeSel" style="margin-bottom:18px">
+          <option value="all" ${scope === "all" ? "selected" : ""}>تقرير شامل (جميع التخصصات + اختبار السمات)</option>
+          ${MAJORS.map(m => `<option value="${e(m)}" ${scope === m ? "selected" : ""}>تخصص: ${e(m)}</option>`).join("")}
+          <option value="${PERS}" ${scope === PERS ? "selected" : ""}>اختبار السمات الشخصية (جميع التخصصات)</option>
+        </select>
+        <div style="display:flex;justify-content:flex-end;gap:10px">
+          <button class="btn ghost" data-a="closeModal">إلغاء</button>
+          <button class="btn acc" data-a="confirmExportOutcomes" data-v="${e(S.modal.format)}">تصدير الآن</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (S.modal.type === "editTrainee") {
     return `
     <div class="modal-backdrop">
       <div class="modal-box">
         <h3 style="font-size:18px;font-weight:800;margin-bottom:6px">تعديل بيانات دخول المتدرب</h3>
-        <p class="m" style="line-height:1.7;margin-bottom:14px">المتدرب: <b>${e(tr.name)}</b></p>
+        <p class="m" style="line-height:1.6;margin-bottom:14px">المتدرب: <b>${e(S.modal.name)}</b></p>
         <form data-f="editTraineeCreds">
-          <input type="hidden" name="oldId" value="${e(tr.id)}">
+          <input type="hidden" name="oldId" value="${e(S.modal.id)}">
           <label class="m" style="font-weight:700">الرقم التدريبي (أرقام إنجليزية فقط)</label>
-          <input class="in" name="newId" value="${e(tr.id)}" inputmode="numeric" oninput="this.value=this.value.replace(/[^0-9]/g,'')" required>
-
-          <label class="m" style="font-weight:700;display:block;margin-top:8px">الرمز السري الجديد (اتركه فارغاً للإبقاء على الحالي)</label>
-          <input class="in" name="newPin" type="password" placeholder="••••" minlength="4">
-
-          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">
+          <input class="in" name="newId" value="${e(S.modal.id)}" inputmode="numeric" oninput="this.value=this.value.replace(/[^0-9]/g,'')" required>
+          <label class="m" style="font-weight:700;display:block;margin-top:8px">الرمز السري الجديد</label>
+          <input class="in" name="newPin" type="password" placeholder="اتركه فارغاً للإبقاء على الرمز الحالي" minlength="4">
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
             <button type="button" class="btn ghost" data-a="closeModal">إلغاء</button>
             <button type="submit" class="btn acc">حفظ التعديلات</button>
           </div>
         </form>
-      </div>
-    </div>`;
-  }
-  if (S.modal.type === "outcomeExport") {
-    const fmtLabel = S.modal.format === "pdf" ? "PDF" : "CSV";
-    return `
-    <div class="modal-backdrop">
-      <div class="modal-box">
-        <h3 style="font-size:18px;font-weight:800;margin-bottom:8px">تصدير سجل نواتج التعلم (${fmtLabel})</h3>
-        <p class="m" style="line-height:1.7;margin-bottom:14px">اختر نطاق التصدير: تصدير التقرير الكامل لجميع التخصصات واختبار السمات، أو تحديد تخصص معين:</p>
-        <select id="outcomeScopeSel" class="in" style="margin-bottom:18px">
-          <option value="all" ${S.outcomeExportScope === "all" ? "selected" : ""}>تقرير شامل (جميع التخصصات + اختبار السمات)</option>
-          ${MAJORS.map(m => `<option value="${e(m)}" ${S.outcomeExportScope === m ? "selected" : ""}>تخصص: ${e(m)}</option>`).join("")}
-          <option value="${PERS}" ${S.outcomeExportScope === PERS ? "selected" : ""}>${PERS} (جميع التخصصات)</option>
-        </select>
-        <div style="display:flex;justify-content:flex-end;gap:10px">
-          <button class="btn ghost" data-a="closeModal">إلغاء</button>
-          <button class="btn acc" data-a="confirmOutcomeExport" data-v="${S.modal.format}">تصدير ${fmtLabel}</button>
-        </div>
       </div>
     </div>`;
   }
@@ -3220,9 +3070,9 @@ async function finish() {
   }
 }
 
-/* طباعة نظيفة في حاوية مستقلة لضمان التوسيط وملء الصفحة بدون هوامش زائدة */
-function printElement(selector, bodyClass, pageCss) {
-  const src = $(selector);
+/* طباعة نظيفة في حاوية مستقلة لضمان تطابق الموبايل وسطح المكتب بالوضع الأفقي */
+function printElement(selectorOrNode, bodyClass, pageCss) {
+  const src = typeof selectorOrNode === "string" ? $(selectorOrNode) : selectorOrNode;
   const root = $("#print-root");
   if (!src || !root) return;
 
@@ -3241,13 +3091,208 @@ function printElement(selector, bodyClass, pageCss) {
   document.body.classList.remove("print-cert", "print-report");
   document.body.classList.add(bodyClass);
 
+  const vp = document.querySelector('meta[name="viewport"]');
+  const origVp = vp ? vp.getAttribute("content") : "width=device-width,initial-scale=1";
+  if (vp) vp.setAttribute("content", "width=1160");
+
   const cleanup = () => {
+    if (vp) vp.setAttribute("content", origVp);
     root.innerHTML = "";
     document.body.classList.remove("print-cert", "print-report");
     window.removeEventListener("afterprint", cleanup);
   };
   window.addEventListener("afterprint", cleanup);
-  requestAnimationFrame(() => setTimeout(() => window.print(), 180));
+  requestAnimationFrame(() => setTimeout(() => window.print(), 220));
+}
+
+/* تجهيز وتصدير تقرير نواتج التعلم (CSV أو PDF) بحسب النطاق المحدد */
+function exportOutcomesReport(format, scope) {
+  const activeTrainees = S.db.filter(x => !x.deleted);
+  const buildMajorData = m => {
+    const mTrainees = activeTrainees.filter(x => x.major === m);
+    const tMap = {};
+    (S.Q[m] || []).forEach(q => {
+      const tp = q.topic || m;
+      if (!tMap[tp]) tMap[tp] = { topic: tp, correct: 0, total: 0 };
+    });
+    mTrainees.forEach(tr => {
+      Object.entries(tr.topicStats || {}).forEach(([tp, st]) => {
+        if (tMap[tp] || (S.Q[m] || []).length === 0) {
+          if (!tMap[tp]) tMap[tp] = { topic: tp, correct: 0, total: 0 };
+          tMap[tp].correct += st.correct || 0;
+          tMap[tp].total += st.total || 0;
+        }
+      });
+    });
+    const rows = Object.values(tMap).map(o => ({
+      ...o,
+      pct: o.total ? Math.round((o.correct / o.total) * 100) : null
+    })).sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1));
+    const measured = rows.filter(x => x.pct != null);
+    const avgPct = measured.length ? Math.round(measured.reduce((s, x) => s + x.pct, 0) / measured.length) : null;
+    return { major: m, traineesCount: mTrainees.length, rows, avgPct };
+  };
+
+  const persTopicsSet = new Set((S.Q[PERS] || []).map(q => q.topic || PERS));
+  const persRows = MAJORS.map(m => {
+    const mTrainees = activeTrainees.filter(x => x.major === m);
+    const tested = mTrainees.filter(x => x.bestPersonalityScore != null);
+    let corr = 0, tot = 0;
+    mTrainees.forEach(tr => {
+      Object.entries(tr.topicStats || {}).forEach(([tp, st]) => {
+        if (persTopicsSet.has(tp) || tp === PERS) {
+          corr += st.correct || 0;
+          tot += st.total || 0;
+        }
+      });
+    });
+    const avgScore = tested.length ? Math.round(tested.reduce((s, x) => s + x.bestPersonalityScore, 0) / tested.length) : null;
+    const pct = tot ? Math.round((corr / tot) * 100) : avgScore;
+    return { major: m, traineesCount: tested.length, correct: corr, total: tot, avgScore, pct };
+  });
+
+  const targetMajors = scope === "all" ? MAJORS : MAJORS.includes(scope) ? [scope] : [];
+  const includePers = scope === "all" || scope === PERS;
+  const majorsData = targetMajors.map(buildMajorData);
+  const scopeLabel = scope === "all" ? "شامل لجميع التخصصات واختبار السمات" : scope === PERS ? "اختبار السمات الشخصية (جميع التخصصات)" : "تخصص: " + scope;
+
+  if (format === "csv") {
+    const lines = ["القسم / التخصص,ناتج التعلم / المحور,الإجابات الصحيحة / المتدربون,إجمالي الأسئلة,نسبة التحقق,التقييم"];
+    majorsData.forEach(md => {
+      if (!md.rows.length) {
+        lines.push([md.major, "لا توجد نواتج مسجلة", 0, 0, "--", "غير مقاس"].map(s => `"${String(s).replace(/"/g, '""')}"`).join(","));
+      } else {
+        md.rows.forEach(o => {
+          lines.push([md.major, o.topic, o.correct, o.total, o.pct != null ? o.pct + "%" : "--", pctLevelLabel(o.pct)].map(s => `"${String(s).replace(/"/g, '""')}"`).join(","));
+        });
+      }
+    });
+    if (includePers) {
+      persRows.forEach(pm => {
+        lines.push(["اختبار السمات الشخصية", pm.major, pm.traineesCount + " متدرب", pm.total, pm.pct != null ? pm.pct + "%" : "--", pctLevelLabel(pm.pct)].map(s => `"${String(s).replace(/"/g, '""')}"`).join(","));
+      });
+    }
+    const l = document.createElement("a");
+    l.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv" }));
+    l.download = scope === "all" ? "maher-learning-outcomes-all.csv" : `maher-learning-outcomes-${scope}.csv`;
+    l.click();
+    toast("تم تصدير تقرير نواتج التعلم (CSV) بنجاح");
+    return;
+  }
+
+  const allRows = majorsData.flatMap(md => md.rows);
+  const measured = allRows.filter(x => x.pct != null);
+  const avgVal = measured.length
+    ? Math.round(measured.reduce((s, x) => s + x.pct, 0) / measured.length)
+    : (() => {
+        const pMeas = persRows.filter(x => x.pct != null);
+        return pMeas.length ? Math.round(pMeas.reduce((s, x) => s + x.pct, 0) / pMeas.length) : 0;
+      })();
+  const achieved = measured.filter(x => x.pct >= 70).length;
+
+  const wrapper = document.createElement("div");
+  wrapper.id = "outcomes-print-report";
+  wrapper.innerHTML = `
+    <div class="report-banner">
+      <div>
+        <div style="font-size:12px;opacity:0.92;font-weight:700">منصة ماهر لاختبار جودة المخرجات التدريبية</div>
+        <h2 style="font-size:22px;font-weight:900;margin:2px 0">تقرير سجل نواتج التعلم ومؤشرات التحقق</h2>
+        <div style="font-size:12px;opacity:0.92">تاريخ التقرير: ${new Date().toLocaleDateString("ar-SA")} · النطاق: ${e(scopeLabel)}</div>
+      </div>
+      <img src="${e(S.certLogo)}" alt="شعار المنصة" style="height:54px;max-width:160px;object-fit:contain;background:rgba(255,255,255,0.94);padding:6px 10px;border-radius:10px" onerror="this.src='${CFG.DEFAULT_LOGO}'">
+    </div>
+
+    <div class="report-kpis">
+      <div class="report-kpi" style="border-top:3px solid #4C8EA7">
+        <div style="font-size:11.5px;color:#636366">نطاق التقرير</div>
+        <div style="font-size:15px;font-weight:900;color:#4C8EA7">${e(scopeLabel)}</div>
+      </div>
+      <div class="report-kpi" style="border-top:3px solid ${pctColor(avgVal)}">
+        <div style="font-size:11.5px;color:#636366">متوسط نسبة التحقق</div>
+        <div style="font-size:20px;font-weight:900;color:${pctColor(avgVal)}">${avgVal}%</div>
+      </div>
+      <div class="report-kpi" style="border-top:3px solid #16a34a">
+        <div style="font-size:11.5px;color:#636366">نواتج محققة (≥ 70%)</div>
+        <div style="font-size:20px;font-weight:900;color:#16a34a">${achieved}</div>
+      </div>
+      <div class="report-kpi" style="border-top:3px solid #dc2626">
+        <div style="font-size:11.5px;color:#636366">تحتاج تحسين (&lt; 70%)</div>
+        <div style="font-size:20px;font-weight:900;color:#dc2626">${Math.max(0, measured.length - achieved)}</div>
+      </div>
+    </div>
+
+    <div class="outcome-print-grid">
+      ${majorsData.map(md => `
+        <div class="outcome-print-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #CDDAE3;padding-bottom:8px">
+            <div>
+              <div style="font-size:15px;font-weight:900;color:#3E3E3F">نواتج التعلم — ${e(md.major)}</div>
+              <div style="font-size:11.5px;color:#636366">عدد المتدربين: ${md.traineesCount}</div>
+            </div>
+            <span class="status-pill" style="background:${pctBg(md.avgPct)};color:${pctColor(md.avgPct)}">${md.avgPct != null ? "المتوسط: " + md.avgPct + "%" : "غير مقاس"}</span>
+          </div>
+          ${md.rows.length ? `
+            <table class="styled-table">
+              <thead>
+                <tr>
+                  <th>ناتج التعلم</th>
+                  <th>الصحيحة / الكلي</th>
+                  <th>التحقق</th>
+                  <th>التقييم</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${md.rows.map(o => `
+                  <tr>
+                    <td><b>${e(o.topic)}</b></td>
+                    <td>${o.correct} / ${o.total}</td>
+                    <td><b style="color:${pctColor(o.pct)}">${o.pct != null ? o.pct + "%" : "--"}</b></td>
+                    <td><span class="status-pill" style="background:${pctBg(o.pct)};color:${pctColor(o.pct)}">${pctLevelLabel(o.pct)}</span></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          ` : `<p style="font-size:12.5px;color:#636366">لا توجد نواتج تعلم مسجلة لهذا التخصص بعد.</p>`}
+        </div>
+      `).join("")}
+
+      ${includePers ? `
+        <div class="outcome-print-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid #CDDAE3;padding-bottom:8px">
+            <div>
+              <div style="font-size:15px;font-weight:900;color:#3E3E3F">اختبار السمات الشخصية (جميع التخصصات)</div>
+              <div style="font-size:11.5px;color:#636366">مقارنة أداء التخصصات الخمسة</div>
+            </div>
+            <span class="status-pill acc">اختبار السمات</span>
+          </div>
+          <table class="styled-table">
+            <thead>
+              <tr>
+                <th>التخصص</th>
+                <th>المتدربون</th>
+                <th>المتوسط</th>
+                <th>التحقق</th>
+                <th>التقييم</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${persRows.map(pm => `
+                <tr>
+                  <td><b>${e(pm.major)}</b></td>
+                  <td>${pm.traineesCount}</td>
+                  <td><b style="color:${pctColor(pm.avgScore)}">${pm.avgScore != null ? pm.avgScore + "%" : "--"}</b></td>
+                  <td><b style="color:${pctColor(pm.pct)}">${pm.pct != null ? pm.pct + "%" : "--"}</b></td>
+                  <td><span class="status-pill" style="background:${pctBg(pm.pct)};color:${pctColor(pm.pct)}">${pctLevelLabel(pm.pct)}</span></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      ` : ""}
+    </div>
+  `;
+
+  printElement(wrapper, "print-report", "@page { size: A4 landscape; margin: 10mm !important; }");
 }
 
 /* Tab-Leave Warning & Unload Protection during Test */
@@ -3298,6 +3343,7 @@ document.addEventListener("click", async ev => {
   else if (a == "tfilter") { S.timeFilter = v; }
   else if (a == "out") {
     S.user = null; S.admin = null; S.pinHash = "";
+    S.db = []; S.subAdmins = [];
     localStorage.removeItem("maher_current_user_v2");
     sessionStorage.removeItem("maher_pin_h");
     S.view = "login"; S.mode = "in"; S.tab = "home";
@@ -3329,10 +3375,34 @@ document.addEventListener("click", async ev => {
       confirmLabel: "تأكيد والتسليم"
     };
   }
+  else if (a == "askExportOutcomes") {
+    S.modal = {
+      type: "exportOutcomes",
+      format: v
+    };
+  }
+  else if (a == "confirmExportOutcomes") {
+    const fmtType = v;
+    const scope = S.outcomeExportScope || "all";
+    S.modal = null;
+    render();
+    exportOutcomesReport(fmtType, scope);
+    return;
+  }
+  else if (a == "askEditTrainee") {
+    const target = S.db.find(x => x.id === v);
+    if (target) {
+      S.modal = {
+        type: "editTrainee",
+        id: target.id,
+        name: target.name
+      };
+    }
+  }
   else if (a == "askResetBank") {
     S.modal = {
       title: "إعادة ضبط بنك الأسئلة",
-      body: `هل ترغب في إعادة ضبط بنك أسئلة (${v}) إلى النسخة الافتراضية؟ سيؤدي ذلك إلى استبدال الأسئلة المرفوعة سابقاً لهذا التخصص.`,
+      body: `هل ترغب في إعادة ضبط بنك أسئلة (${v}) وتصفيره إلى 0 سؤال؟ سيؤدي ذلك إلى مسح الأسئلة المرفوعة سابقاً لهذا التخصص.`,
       confirmAction: "confirmResetBank",
       confirmVal: v,
       confirmLabel: "نعم، إعادة الضبط"
@@ -3356,9 +3426,9 @@ document.addEventListener("click", async ev => {
       setBusy(true, "جاري تحديث حالة الحساب...");
       try {
         const nextSusp = !target.suspended;
+        const res = await post({ action: "toggleSuspendTrainee", id: v, suspended: nextSusp, adminAuth: adminAuthObj() });
+        if (res.status === "error") { toast(res.message); return; }
         S.db = S.db.map(x => x.id === v ? { ...x, suspended: nextSusp } : x);
-        sv("maher_trainees_v2", S.db);
-        await post({ action: "toggleSuspendTrainee", id: v, suspended: nextSusp, adminAuth: adminAuthObj() });
         toast(nextSusp ? `تم إيقاف حساب المتدرب (${target.name})` : `تم إعادة تفعيل حساب المتدرب (${target.name})`);
       } finally { setBusy(false); }
     }
@@ -3373,28 +3443,22 @@ document.addEventListener("click", async ev => {
       confirmLabel: "تأكيد النقل للمحذوفين"
     };
   }
-  else if (a == "openEditTraineeCreds") {
-    const target = S.db.find(x => x.id === v);
-    if (target) {
-      S.modal = { type: "editTraineeCreds", trainee: target };
-    }
-  }
   else if (a == "confirmDelTrainee") {
     S.modal = null;
     setBusy(true, "جاري نقل حساب المتدرب إلى سجل المحذوفين...");
     try {
+      const res = await post({ action: "deleteTrainee", id: v, adminAuth: adminAuthObj() });
+      if (res.status === "error") { toast(res.message); return; }
       S.db = S.db.map(x => x.id === v ? { ...x, deleted: true } : x);
-      sv("maher_trainees_v2", S.db);
-      await post({ action: "deleteTrainee", id: v, adminAuth: adminAuthObj() });
       toast("تم نقل الحساب إلى سجل المتدربين المحذوفين للمرجعية");
     } finally { setBusy(false); }
   }
   else if (a == "restoreTrainee") {
     setBusy(true, "جاري استعادة حساب المتدرب...");
     try {
+      const res = await post({ action: "restoreTrainee", id: v, adminAuth: adminAuthObj() });
+      if (res.status === "error") { toast(res.message); return; }
       S.db = S.db.map(x => x.id === v ? { ...x, deleted: false } : x);
-      sv("maher_trainees_v2", S.db);
-      await post({ action: "restoreTrainee", id: v, adminAuth: adminAuthObj() });
       toast("تمت استعادة الحساب إلى السجل النشط بنجاح");
     } finally { setBusy(false); }
   }
@@ -3406,25 +3470,6 @@ document.addEventListener("click", async ev => {
       await post({ action: "saveSetting", key: "certOfficerSignature", value: "", adminAuth: adminAuthObj() });
       toast("تمت إزالة التوقيع");
     } finally { setBusy(false); }
-  }
-  else if (a == "openOutcomeExport") {
-    S.outcomeExportScope = S.outcomeMajor || "all";
-    S.modal = { type: "outcomeExport", format: v };
-  }
-  else if (a == "confirmOutcomeExport") {
-    const scope = $("#outcomeScopeSel")?.value || S.outcomeExportScope || "all";
-    S.outcomeExportScope = scope;
-    S.modal = null;
-    render();
-    if (v === "pdf") exportOutcomesPDF(scope);
-    else exportOutcomesCSV(scope);
-    return;
-  }
-  else if (a == "exportOutcomeDirect") {
-    const [scope, fmtType] = String(v).split("|");
-    if (fmtType === "pdf") exportOutcomesPDF(scope);
-    else exportOutcomesCSV(scope);
-    return;
   }
   else if (a == "closeModal") { S.modal = null; }
   else if (a == "confirmFin") { return finish(); }
@@ -3467,9 +3512,7 @@ document.addEventListener("click", async ev => {
       const res = await post({ action: "deleteSubAdmin", username: v, adminAuth: adminAuthObj() });
       if (res.status === "error") { toast(res.message); return; }
       S.subAdmins = S.subAdmins.filter(x => x.username !== v);
-      if (S.credTarget === v) S.credTarget = "super";
-      sv("maher_subadmins_v2", S.subAdmins);
-      toast("تم حذف الحساب الفرعي ومزامنته");
+      toast("تم حذف الحساب الفرعي");
     } finally { setBusy(false); }
   }
   render();
@@ -3484,68 +3527,49 @@ document.addEventListener("submit", async ev => {
 
   try {
     if (m == "verify") {
-      await pull();
-      runVerify(f.get("code"));
+      await runVerify(f.get("code"));
       render();
       return;
     }
 
     if (m == "admin") {
       const u = f.get("u").trim();
+      const uLower = u.toLowerCase();
       const p = f.get("p");
       const superHash = await sha(p);
       const subHash = await sha(u + ":" + p);
-      const subHashLower = await sha(u.toLowerCase() + ":" + p);
-      const localSuperUser = S.superCreds?.username || "admin";
-      const localSuperHash = S.superCreds?.passHash || CFG.ADMIN_HASH;
+      const subHashLower = await sha(uLower + ":" + p);
 
-      if (S.url) {
-        const authPayload = { username: u, passHash: subHash, passHashLower: subHashLower, superPassHash: superHash };
-        const res = await post({ action: "loginAdmin", adminAuth: authPayload });
-        if (res.status === "success" && res.session) {
-          const accepted = res.session.acceptedHash || (res.session.isSuperAdmin ? superHash : subHash);
-          S.admin = {
-            ...res.session,
-            passHash: accepted,
-            superPassHash: superHash
-          };
-          if (res.session.isSuperAdmin) {
-            S.superCreds = { username: res.session.username, passHash: accepted };
-            sv("maher_super_creds_v2", S.superCreds);
-          }
-          if (Array.isArray(res.subAdmins)) {
-            S.subAdmins = res.subAdmins.map(sa => ({
-              username: sa.username,
-              permissions: sa.permissions || {},
-              passHash: sa.username.toLowerCase() === u.toLowerCase() ? accepted : ""
-            }));
-            sv("maher_subadmins_v2", S.subAdmins);
-          }
-          S.view = "admin";
-          S.tab = (res.session.isSuperAdmin || res.session.permissions?.viewStats) ? "stats" : "banks";
-          await pull();
-          render();
-          return;
-        } else if (res.status === "error" && res.message) {
-          S.err = res.message;
-          render();
-          return;
-        }
+      if (!S.url) {
+        S.err = "يرجى ربط المنصة بخادم Google Apps Script أولاً.";
+        render();
+        return;
       }
 
-      if (u.toLowerCase() === localSuperUser.toLowerCase() && superHash === localSuperHash) {
-        S.admin = { username: localSuperUser, isSuperAdmin: true, passHash: superHash, superPassHash: superHash, permissions: { uploadQuestions: true, editCertText: true, uploadCertLogo: true, viewStats: true } };
-        S.view = "admin"; S.tab = "stats";
-        await pull();
-      } else {
-        const matched = S.subAdmins.find(sa => sa.username.toLowerCase() === u.toLowerCase() && (sa.passHash === subHash || sa.passHash === subHashLower));
-        if (matched) {
-          S.admin = { username: matched.username, isSuperAdmin: false, passHash: matched.passHash, superPassHash: superHash, permissions: matched.permissions };
-          S.view = "admin"; S.tab = matched.permissions.viewStats ? "stats" : "banks";
-          await pull();
-        } else {
-          S.err = "اسم المستخدم أو كلمة المرور غير صحيحة.";
+      // التحقق يتم حصرياً في خادم Google Apps Script
+      const authPayload = { username: u, passHash: subHashLower, passHashLower: subHash, superPassHash: superHash };
+      const res = await post({ action: "loginAdmin", adminAuth: authPayload });
+      if (res.status === "success" && res.session) {
+        const accepted = res.session.acceptedHash || subHashLower;
+        S.admin = { ...res.session, passHash: accepted, superPassHash: superHash };
+        if (Array.isArray(res.trainees)) {
+          S.db = res.trainees.map(t => hydrateTraineeAnalytics({ ...t, id: String(t.id) }));
         }
+        if (Array.isArray(res.hardestQuestions)) {
+          S.hardest = res.hardestQuestions;
+          sv("maher_hardest_v2", S.hardest);
+        }
+        if (Array.isArray(res.subAdmins)) {
+          S.subAdmins = res.subAdmins;
+        }
+        S.view = "admin";
+        S.tab = (res.session.isSuperAdmin || res.session.permissions?.viewStats) ? "stats" : "banks";
+        render();
+        return;
+      } else {
+        S.err = res.message || "اسم المستخدم أو كلمة المرور غير صحيحة.";
+        render();
+        return;
       }
     }
 
@@ -3554,62 +3578,53 @@ document.addEventListener("submit", async ev => {
       const pinHash = await sha(id + ":" + f.get("p"));
 
       if (m == "up") {
-        const name = f.get("n").trim(), major = f.get("m"), hide = false;
-        let cloudCreated = null;
-        if (S.url) {
-          const res = await post({ action: "registerTrainee", id, name, major, pinHash, hideFromBoard: hide });
-          if (res.status === "error") { S.err = res.message; render(); return; }
-          if (res.status === "success" && res.trainee) cloudCreated = res.trainee;
+        const name = f.get("n").trim(), major = f.get("m");
+        if (!S.url) {
+          S.err = "تعذّر الاتصال بالخادم السحابي.";
+          render();
+          return;
         }
-        await pull();
-        if (!S.url && S.db.some(t => t.id === id)) { S.err = "الرقم التدريبي مسجل مسبقاً."; render(); return; }
+        const res = await post({ action: "registerTrainee", id, name, major, pinHash, hideFromBoard: false });
+        if (res.status !== "success") {
+          S.err = res.message || "تعذر إنشاء الحساب في السحابة، تأكد من تحديث ونشر Google Apps Script.";
+          render();
+          return;
+        }
 
         S.pinHash = pinHash;
         sessionStorage.setItem("maher_pin_h", pinHash);
-        const newU = cloudCreated ? hydrateTraineeAnalytics(cloudCreated) : {
-          id, name, major, hideFromBoard: hide, triesUsed: 0,
+        const newU = hydrateTraineeAnalytics(res.trainee || {
+          id, name, major, hideFromBoard: false, triesUsed: 0,
           currentScores: { major: null, personality: null },
           bestMajorScore: null, bestPersonalityScore: null,
           history: [], topicStats: {}, updatedAt: new Date().toISOString()
-        };
-        const saveRes = await saveTrainee(newU, false);
-        if (S.url && saveRes && saveRes.status === "error") {
-          toast("تنبيه: تعذر تأكيد الحفظ في Google Sheets (" + (saveRes.message || "") + ")");
-        } else {
-          toast("تم إنشاء حسابك وحفظه سحابياً بنجاح!");
-        }
+        });
+        saveAnalyticsBackup(newU);
+        S.user = newU;
+        sv("maher_current_user_v2", newU);
         S.view = "home"; S.tab = "home";
+        toast("تم إنشاء حسابك وحفظه بنجاح!");
       } else {
-        if (S.url) {
-          const res = await post({ action: "loginTrainee", id, pinHash });
-          if (res.status === "error") { S.err = res.message; render(); return; }
-          if (res.status === "success" && res.trainee) {
-            const localPrev = S.db.find(t => t.id === id);
-            S.pinHash = pinHash;
-            sessionStorage.setItem("maher_pin_h", pinHash);
-            S.user = hydrateTraineeAnalytics({
-              ...res.trainee,
-              history: mergeHistory(localPrev?.history, res.trainee.history),
-              topicStats: mergeTopicStats(localPrev?.topicStats, res.trainee.topicStats)
-            });
-            saveAnalyticsBackup(S.user);
-            sv("maher_current_user_v2", S.user);
-            S.view = "home"; S.tab = "home";
-            await pull();
-            render();
-            return;
-          }
+        if (!S.url) {
+          S.err = "تعذّر الاتصال بالخادم السحابي.";
+          render();
+          return;
         }
-        const ex = S.db.find(t => t.id === id);
-        if (!ex) S.err = "الرقم التدريبي غير مسجل.";
-        else if (ex.suspended) S.err = "تم إيقاف هذا الحساب مؤقتاً من قبل مسؤول النظام.";
-        else {
+        const res = await post({ action: "loginTrainee", id, pinHash });
+        if (res.status === "success" && res.trainee) {
           S.pinHash = pinHash;
           sessionStorage.setItem("maher_pin_h", pinHash);
-          S.user = hydrateTraineeAnalytics(ex);
+          S.user = hydrateTraineeAnalytics(res.trainee);
           saveAnalyticsBackup(S.user);
           sv("maher_current_user_v2", S.user);
           S.view = "home"; S.tab = "home";
+          await pull();
+          render();
+          return;
+        } else {
+          S.err = res.message || "الرقم التدريبي أو الرقم السري غير صحيح.";
+          render();
+          return;
         }
       }
     }
@@ -3640,24 +3655,22 @@ document.addEventListener("submit", async ev => {
     }
 
     else if (m == "subadmin") {
-      const u = f.get("u").trim(), p = f.get("p");
-      const localSuperUser = S.superCreds?.username || "admin";
-      if (u.toLowerCase() === "admin" || u.toLowerCase() === localSuperUser.toLowerCase() || S.subAdmins.some(x => x.username.toLowerCase() === u.toLowerCase())) {
+      const u = f.get("u").trim(), uLower = u.toLowerCase(), p = f.get("p");
+      if (uLower === "admin" || S.subAdmins.some(x => x.username.toLowerCase() === uLower)) {
         toast("اسم المستخدم محجوز أو موجود مسبقاً");
         return;
       }
-      const passHash = await sha(u.toLowerCase() + ":" + p);
+      const passHash = await sha(uLower + ":" + p);
       const permissions = {};
       SUBADMIN_PERMS.forEach(pr => { permissions[pr[0]] = f.get("perm_" + pr[0]) === "on"; });
 
       const res = await post({ action: "saveSubAdmin", username: u, passHash, permissions, adminAuth: adminAuthObj() });
-      if (res && res.status === "error") {
-        toast("تعذّر حفظ الحساب الفرعي في السحابة: " + (res.message || "تأكد من تحديث ونشر code.gs"));
+      if (res.status !== "success") {
+        toast(res.message || "تعذر حفظ الحساب الفرعي في السحابة، تأكد من تحديث Google Apps Script.");
         return;
       }
-      const newSub = { username: u, passHash, permissions };
-      S.subAdmins = [...S.subAdmins, newSub];
-      sv("maher_subadmins_v2", S.subAdmins);
+
+      S.subAdmins = [...S.subAdmins, { username: u, permissions }];
       toast("تم إنشاء الحساب الفرعي ومزامنته سحابياً بنجاح");
     }
 
@@ -3665,45 +3678,34 @@ document.addEventListener("submit", async ev => {
       const target = f.get("target");
       const newUsername = f.get("newUsername").trim();
       const newPassword = f.get("newPassword");
-      if (!newUsername) { toast("يرجى إدخال اسم المستخدم الجديد"); return; }
+      if (!newUsername) return;
 
       if (target === "super") {
-        const nextHash = newPassword ? await sha(newPassword) : S.admin.passHash;
+        const newHash = newPassword ? await sha(newPassword) : S.admin.passHash;
         const res = await post({
           action: "updateAdminCredentials",
           targetType: "super",
           newUsername,
-          newPassHash: newPassword ? nextHash : "",
+          newPassHash: newHash,
           adminAuth: adminAuthObj()
         });
         if (res.status === "error") { toast(res.message); return; }
-        S.admin = { ...S.admin, username: newUsername, passHash: nextHash, superPassHash: nextHash };
-        S.superCreds = { username: newUsername, passHash: nextHash };
-        sv("maher_super_creds_v2", S.superCreds);
-        toast("تم تحديث بيانات دخول مسؤول النظام بنجاح");
+        S.admin = { ...S.admin, username: newUsername, passHash: newHash, superPassHash: newHash };
+        S.credTarget = "super";
+        toast("تم تحديث بيانات دخول مسؤول النظام الرئيسي بنجاح");
       } else {
-        const localSuperUser = S.superCreds?.username || "admin";
-        if (newUsername.toLowerCase() === localSuperUser.toLowerCase() || S.subAdmins.some(sa => sa.username.toLowerCase() !== target.toLowerCase() && sa.username.toLowerCase() === newUsername.toLowerCase())) {
-          toast("اسم المستخدم الجديد مستخدم بالفعل");
-          return;
-        }
-        const nextSubHash = newPassword ? await sha(newUsername.toLowerCase() + ":" + newPassword) : "";
+        const newSubHash = newPassword ? await sha(newUsername.toLowerCase() + ":" + newPassword) : "";
         const res = await post({
           action: "updateAdminCredentials",
           targetType: "sub",
           oldUsername: target,
           newUsername,
-          newPassHash: nextSubHash,
+          newPassHash: newSubHash,
           adminAuth: adminAuthObj()
         });
         if (res.status === "error") { toast(res.message); return; }
-        S.subAdmins = S.subAdmins.map(sa => sa.username === target ? {
-          ...sa,
-          username: newUsername,
-          passHash: nextSubHash || sa.passHash
-        } : sa);
+        S.subAdmins = S.subAdmins.map(sa => sa.username === target ? { ...sa, username: newUsername } : sa);
         S.credTarget = newUsername;
-        sv("maher_subadmins_v2", S.subAdmins);
         toast(`تم تحديث بيانات دخول المشرف (${newUsername}) بنجاح`);
       }
     }
@@ -3712,7 +3714,7 @@ document.addEventListener("submit", async ev => {
       const oldId = f.get("oldId").trim();
       const newId = f.get("newId").trim();
       const newPin = f.get("newPin");
-      if (!newId) { toast("يرجى إدخال الرقم التدريبي"); return; }
+      if (!newId) return;
       if (oldId !== newId && S.db.some(t => t.id === newId)) {
         toast("الرقم التدريبي الجديد مسجل لمتدرب آخر");
         return;
@@ -3726,13 +3728,7 @@ document.addEventListener("submit", async ev => {
         adminAuth: adminAuthObj()
       });
       if (res.status === "error") { toast(res.message); return; }
-
-      S.db = S.db.map(t => t.id === oldId ? { ...t, id: newId, updatedAt: new Date().toISOString() } : t);
-      sv("maher_trainees_v2", S.db);
-      if (S.user && S.user.id === oldId) {
-        S.user = { ...S.user, id: newId };
-        sv("maher_current_user_v2", S.user);
-      }
+      S.db = S.db.map(t => t.id === oldId ? { ...t, id: newId } : t);
       S.modal = null;
       toast("تم تحديث بيانات دخول المتدرب بنجاح");
     }
@@ -3754,23 +3750,18 @@ document.addEventListener("input", ev => {
 });
 
 document.addEventListener("change", ev => {
-  if (ev.target.id == "credTargetSel") {
-    S.credTarget = ev.target.value;
-    render();
-    return;
-  }
   if (ev.target.id == "attemptSel") {
     S.attemptFilter = ev.target.value;
     render();
     return;
   }
-  if (ev.target.id == "outMajor") {
-    S.outcomeMajor = ev.target.value;
-    render();
+  if (ev.target.id == "outScopeSel") {
+    S.outcomeExportScope = ev.target.value;
     return;
   }
-  if (ev.target.id == "outcomeScopeSel") {
-    S.outcomeExportScope = ev.target.value;
+  if (ev.target.id == "credTargetSel") {
+    S.credTarget = ev.target.value;
+    render();
     return;
   }
   if (ev.target.id == "repMajor") {
@@ -3894,7 +3885,11 @@ document.addEventListener("change", ev => {
 });
 
 render();
-pull().then(() => render());
+if (S.verifyCode) {
+  runVerify(S.verifyCode).then(() => render());
+} else {
+  pull().then(() => render());
+}
 </script>
 </body>
 </html>
