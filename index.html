@@ -750,12 +750,116 @@ tbody tr:hover { background: var(--surface-2); }
 ::view-transition-new(root) { animation: rv 0.65s cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes rv { from { clip-path: circle(0 at var(--x) var(--y)); } to { clip-path: circle(150% at var(--x) var(--y)); } }
 
-@media (max-width: 720px) {
-  .rail { display: none; }
-  .canvas { padding: 18px 14px; }
-  .topbar { padding: 0 12px; }
-  .user-meta { display: none; }
+/* Mobile Bottom Navigation Bar (Hidden on Desktop) */
+.mobile-bottom-nav {
+  display: none;
 }
+
+@media (max-width: 768px) {
+  .rail { display: none !important; }
+  .topbar .nav-pills, .topbar .chip-pill { display: none !important; }
+  .topbar {
+    min-height: 60px;
+    padding: 6px 14px;
+    gap: 8px;
+  }
+  .logo-img { height: 40px; max-width: 125px; }
+  .brand-title { font-size: 14.5px; }
+  .brand-sub { font-size: 10px; }
+  .user-meta { display: none; }
+  .user-chip { padding: 3px; border: 0; background: transparent; }
+  .ic-btn { width: 34px; height: 34px; }
+
+  .canvas {
+    padding: 16px 14px calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+  .page-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .page-title { font-size: 20px; }
+  .page-sub { font-size: 12.5px; }
+  .head-tools {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .head-tools .btn {
+    padding: 8px 14px;
+    font-size: 12.5px;
+  }
+  .bento { gap: 14px; }
+  .card {
+    padding: 16px;
+    border-radius: 18px;
+  }
+  .grad-card { min-height: 185px; }
+  .grad-card .hero-num { font-size: 34px; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .kpi-tile { padding: 14px; border-radius: 15px; }
+  .kpi-val { font-size: 21px; }
+  .majors-avg-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .major-avg-card { padding: 14px 10px; }
+
+  /* Fixed Horizontal Bottom Navigation Bar for Both Student & Admin Portals */
+  .mobile-bottom-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 45;
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid var(--bd);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.08);
+    gap: 2px;
+  }
+  .mobile-bottom-nav button {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--mut);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 2px;
+    border-radius: 12px;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .mobile-bottom-nav button svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+  .mobile-bottom-nav button span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .mobile-bottom-nav button.on {
+    color: var(--acc);
+    background: var(--acc-soft);
+    font-weight: 800;
+  }
+  .toast {
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @media print {
   html, body {
     margin: 0 !important;
@@ -765,7 +869,7 @@ tbody tr:hover { background: var(--surface-2); }
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  #app, .no-print, .busy-overlay, .toast, .modal-backdrop { display: none !important; }
+  #app, .no-print, .busy-overlay, .toast, .modal-backdrop, .mobile-bottom-nav { display: none !important; }
   #print-root {
     display: block !important;
     width: 100% !important;
@@ -804,6 +908,7 @@ tbody tr:hover { background: var(--surface-2); }
   body.print-cert #print-root .cert-wrap {
     width: 297mm !important;
     height: 210mm !important;
+    min-width: 297mm !important;
     max-width: none !important;
     aspect-ratio: auto !important;
     border-radius: 0 !important;
@@ -812,16 +917,26 @@ tbody tr:hover { background: var(--surface-2); }
     margin: 0 !important;
   }
 
+  /* Force Identical Desktop Landscape Layout for Reports on Both Mobile & Desktop */
+  body.print-report #print-root {
+    width: 1120px !important;
+    min-width: 1120px !important;
+    max-width: none !important;
+  }
   body.print-report #print-root #report-area,
   body.print-report #print-root #outcomes-print-report {
-    width: 100% !important;
+    width: 1120px !important;
+    min-width: 1120px !important;
     padding: 0 !important;
     background: #ffffff !important;
     color: #3E3E3F !important;
     border: 0 !important;
     box-shadow: none !important;
   }
-  body.print-report .report-charts,
+  body.print-report .report-charts {
+    grid-template-columns: 1.35fr 1fr !important;
+    break-inside: avoid;
+  }
   body.print-report .outcome-print-grid {
     grid-template-columns: repeat(2, 1fr) !important;
     break-inside: avoid;
@@ -1292,12 +1407,24 @@ const donut = (values, total, label = "الإجمالي", colors = ["#dc2626", "
   </div>`;
 };
 
-/* Shell: Top Pill Nav for Trainees, Icon Rail kept for Admin */
+/* Shell: Top Pill Nav for Trainees, Icon Rail kept for Admin, Fixed Bottom Horizontal Bar on Mobile */
 const shell = (nav, body, sub, isAdmin = false) => {
   const u = S.user;
   const initials = isAdmin ? (S.admin?.isSuperAdmin ? "AD" : "SA") : (u?.name || "م").trim().split(/\s+/).slice(0, 2).map(w => w[0]).join("");
   const displayName = isAdmin ? (S.admin?.isSuperAdmin ? "مسؤول النظام" : e(S.admin?.username || "")) : e(u?.name || "");
   const displaySub = isAdmin ? (S.admin?.isSuperAdmin ? "صلاحيات كاملة" : "حساب فرعي") : e(u?.major || "");
+
+  const mobileLabel = (lbl) => {
+    const shortMap = {
+      "التحليلات والإحصائيات": "التحليلات",
+      "سجل المتدربين و PDF": "المتدربون",
+      "بنوك الأسئلة": "الأسئلة",
+      "إعدادات الشهادة": "الشهادة",
+      "نواتج التعلم": "النواتج",
+      "الإعدادات": "الإعدادات"
+    };
+    return shortMap[lbl] || lbl;
+  };
 
   return `
   <div class="app-frame">
@@ -1349,6 +1476,15 @@ const shell = (nav, body, sub, isAdmin = false) => {
         ${body}
       </main>
     </div>
+
+    <nav class="mobile-bottom-nav no-print" aria-label="التنقل السفلي">
+      ${nav.map(n => `
+        <button data-a="nav" data-v="${n[0]}" class="${S.tab === n[0] ? "on" : ""}">
+          ${n[2]}
+          <span>${mobileLabel(n[1])}</span>
+        </button>
+      `).join("")}
+    </nav>
   </div>`;
 };
 
@@ -1395,7 +1531,7 @@ function login() {
 
         <form data-f="${S.mode}">
           ${S.mode == "admin" ? `
-            <input class="in" name="u" placeholder="اسم المستخدم (رئيسي أو فرعي)" required>
+            <input class="in" name="u" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="اسم المستخدم (رئيسي أو فرعي)" required>
             <input class="in" name="p" type="password" placeholder="كلمة المرور" required>
           ` : `
             ${S.mode == "up" ? `
@@ -3359,11 +3495,12 @@ document.addEventListener("submit", async ev => {
       const p = f.get("p");
       const superHash = await sha(p);
       const subHash = await sha(u + ":" + p);
+      const subHashLower = await sha(u.toLowerCase() + ":" + p);
       const localSuperUser = S.superCreds?.username || "admin";
       const localSuperHash = S.superCreds?.passHash || CFG.ADMIN_HASH;
 
       if (S.url) {
-        const authPayload = { username: u, passHash: subHash, superPassHash: superHash };
+        const authPayload = { username: u, passHash: subHash, passHashLower: subHashLower, superPassHash: superHash };
         const res = await post({ action: "loginAdmin", adminAuth: authPayload });
         if (res.status === "success" && res.session) {
           const accepted = res.session.acceptedHash || (res.session.isSuperAdmin ? superHash : subHash);
@@ -3380,7 +3517,7 @@ document.addEventListener("submit", async ev => {
             S.subAdmins = res.subAdmins.map(sa => ({
               username: sa.username,
               permissions: sa.permissions || {},
-              passHash: sa.username === u ? accepted : ""
+              passHash: sa.username.toLowerCase() === u.toLowerCase() ? accepted : ""
             }));
             sv("maher_subadmins_v2", S.subAdmins);
           }
@@ -3389,17 +3526,21 @@ document.addEventListener("submit", async ev => {
           await pull();
           render();
           return;
+        } else if (res.status === "error" && res.message) {
+          S.err = res.message;
+          render();
+          return;
         }
       }
 
-      if (u === localSuperUser && superHash === localSuperHash) {
+      if (u.toLowerCase() === localSuperUser.toLowerCase() && superHash === localSuperHash) {
         S.admin = { username: localSuperUser, isSuperAdmin: true, passHash: superHash, superPassHash: superHash, permissions: { uploadQuestions: true, editCertText: true, uploadCertLogo: true, viewStats: true } };
         S.view = "admin"; S.tab = "stats";
         await pull();
       } else {
-        const matched = S.subAdmins.find(sa => sa.username === u && sa.passHash === subHash);
+        const matched = S.subAdmins.find(sa => sa.username.toLowerCase() === u.toLowerCase() && (sa.passHash === subHash || sa.passHash === subHashLower));
         if (matched) {
-          S.admin = { username: matched.username, isSuperAdmin: false, passHash: subHash, superPassHash: superHash, permissions: matched.permissions };
+          S.admin = { username: matched.username, isSuperAdmin: false, passHash: matched.passHash, superPassHash: superHash, permissions: matched.permissions };
           S.view = "admin"; S.tab = matched.permissions.viewStats ? "stats" : "banks";
           await pull();
         } else {
@@ -3501,11 +3642,11 @@ document.addEventListener("submit", async ev => {
     else if (m == "subadmin") {
       const u = f.get("u").trim(), p = f.get("p");
       const localSuperUser = S.superCreds?.username || "admin";
-      if (u.toLowerCase() === "admin" || u === localSuperUser || S.subAdmins.some(x => x.username === u)) {
+      if (u.toLowerCase() === "admin" || u.toLowerCase() === localSuperUser.toLowerCase() || S.subAdmins.some(x => x.username.toLowerCase() === u.toLowerCase())) {
         toast("اسم المستخدم محجوز أو موجود مسبقاً");
         return;
       }
-      const passHash = await sha(u + ":" + p);
+      const passHash = await sha(u.toLowerCase() + ":" + p);
       const permissions = {};
       SUBADMIN_PERMS.forEach(pr => { permissions[pr[0]] = f.get("perm_" + pr[0]) === "on"; });
 
@@ -3542,11 +3683,11 @@ document.addEventListener("submit", async ev => {
         toast("تم تحديث بيانات دخول مسؤول النظام بنجاح");
       } else {
         const localSuperUser = S.superCreds?.username || "admin";
-        if (newUsername === localSuperUser || S.subAdmins.some(sa => sa.username !== target && sa.username === newUsername)) {
+        if (newUsername.toLowerCase() === localSuperUser.toLowerCase() || S.subAdmins.some(sa => sa.username.toLowerCase() !== target.toLowerCase() && sa.username.toLowerCase() === newUsername.toLowerCase())) {
           toast("اسم المستخدم الجديد مستخدم بالفعل");
           return;
         }
-        const nextSubHash = newPassword ? await sha(newUsername + ":" + newPassword) : "";
+        const nextSubHash = newPassword ? await sha(newUsername.toLowerCase() + ":" + newPassword) : "";
         const res = await post({
           action: "updateAdminCredentials",
           targetType: "sub",
