@@ -558,6 +558,41 @@ tbody tr:hover { background: var(--surface-2); }
 }
 .busy-text { font-size: 14px; font-weight: 800; color: var(--ink); }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Portal Shutdown Blurred Overlay for Students */
+.shutdown-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 58%, transparent);
+  backdrop-filter: blur(11px);
+  -webkit-backdrop-filter: blur(11px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 90;
+}
+.shutdown-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface);
+  border: 1px solid var(--bd);
+  border-radius: 24px;
+  padding: 32px 28px;
+  box-shadow: var(--shadow-lg);
+  text-align: center;
+  animation: cardEnter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.shutdown-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--bad);
+  display: grid;
+  place-items: center;
+  margin: 0 auto 16px;
+}
+
 .dot {
   display: inline-grid;
   place-items: center;
@@ -869,7 +904,7 @@ tbody tr:hover { background: var(--surface-2); }
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  #app, .no-print, .busy-overlay, .toast, .modal-backdrop, .mobile-bottom-nav { display: none !important; }
+  #app, .no-print, .busy-overlay, .toast, .modal-backdrop, .mobile-bottom-nav, .shutdown-overlay { display: none !important; }
   #print-root {
     display: block !important;
     width: 100% !important;
@@ -1090,6 +1125,9 @@ const S = {
   certOfficerName: ld("maher_cert_off_name_v2", ""),
   certOfficerPosition: ld("maher_cert_off_pos_v2", ""),
   certOfficerSignature: ld("maher_cert_off_sig_v2", ""),
+  portalClosed: ld("maher_portal_closed_v1", false),
+  portalCloseAt: ld("maher_portal_close_at_v1", ""),
+  portalCloseMsg: ld("maher_portal_close_msg_v1", "البوابة مغلقة حالياً من قبل إدارة المنصة، يرجى المحاولة في وقت لاحق."),
   testLen: Math.max(1, Number(ld("maher_test_len_v2", CFG.TEST_LEN)) || CFG.TEST_LEN),
   url: CFG.CLOUD || ld("maher_cloud_url_v1", ""),
   test: ld("maher_test_v2", null),
@@ -1238,6 +1276,12 @@ async function pull() {
       if (d.settings.certOfficerName !== undefined) { S.certOfficerName = d.settings.certOfficerName; sv("maher_cert_off_name_v2", S.certOfficerName); }
       if (d.settings.certOfficerPosition !== undefined) { S.certOfficerPosition = d.settings.certOfficerPosition; sv("maher_cert_off_pos_v2", S.certOfficerPosition); }
       if (d.settings.certOfficerSignature !== undefined) { S.certOfficerSignature = d.settings.certOfficerSignature; sv("maher_cert_off_sig_v2", S.certOfficerSignature); }
+      if (d.settings.portalClosed !== undefined) { S.portalClosed = d.settings.portalClosed === "true"; sv("maher_portal_closed_v1", S.portalClosed); }
+      if (d.settings.portalCloseAt !== undefined) { S.portalCloseAt = d.settings.portalCloseAt; sv("maher_portal_close_at_v1", S.portalCloseAt); }
+      if (d.settings.portalCloseMsg !== undefined) {
+        S.portalCloseMsg = d.settings.portalCloseMsg || "البوابة مغلقة حالياً من قبل إدارة المنصة، يرجى المحاولة في وقت لاحق.";
+        sv("maher_portal_close_msg_v1", S.portalCloseMsg);
+      }
       if (d.settings.testLen && Number(d.settings.testLen) >= 1) {
         S.testLen = Number(d.settings.testLen);
         sv("maher_test_len_v2", S.testLen);
@@ -2844,13 +2888,54 @@ function admin() {
     const selectedTarget = S.credTarget || "super";
     const isSuperTarget = selectedTarget === "super";
     const defaultTargetUser = isSuperTarget ? (S.admin?.username || "admin") : selectedTarget;
+    const schedTs = S.portalCloseAt ? Date.parse(S.portalCloseAt) : NaN;
+    const isSchedReached = !isNaN(schedTs) && Date.now() >= schedTs;
+    const isEffectivelyClosed = S.portalClosed || isSchedReached;
 
     b = `
       <div class="page-head">
-        <div><h1 class="page-title">الإعدادات</h1><p class="page-sub">إدارة بيانات الدخول، الحسابات الفرعية للمشرفين، والربط السحابي للمنصة</p></div>
+        <div><h1 class="page-title">الإعدادات</h1><p class="page-sub">التحكم في إغلاق البوابة، بيانات الدخول، الحسابات الفرعية للمشرفين، والربط السحابي</p></div>
       </div>
       <div class="bento">
-        <div class="card" style="--stagger:0">
+        <div class="card" style="--stagger:0;border-color:${isEffectivelyClosed ? "rgba(220,38,38,0.4)" : "var(--bd)"}">
+          <div class="card-head">
+            <div>
+              <div class="card-title">حالة البوابة والتحكم في الإغلاق (للمتدربين)</div>
+              <div class="m">إغلاق بوابة المتدربين فوراً أو جدولتها للإغلاق التلقائي في تاريخ ووقت محددين</div>
+            </div>
+            <span class="status-pill ${isEffectivelyClosed ? "bad" : "done"}">
+              ${S.portalClosed ? "مغلقة فوراً الآن" : isSchedReached ? "مغلقة (حسب الجدولة)" : S.portalCloseAt ? "مفتوحة · مجدولة للإغلاق" : "مفتوحة للمتدربين"}
+            </span>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:14px;background:var(--surface-2);border:1px solid var(--bd);margin-bottom:14px">
+            <div>
+              <div style="font-weight:800;font-size:14.5px">إغلاق البوابة فوراً (البوابة مغلقة)</div>
+              <div class="m" style="font-size:12.5px">عند التفعيل، ستظهر شاشة ضبابية ورسالة (البوابة مغلقة) لجميع المتدربين فوراً</div>
+            </div>
+            <label class="switch" style="font-size:14px">
+              <input type="checkbox" id="portalShutdownToggle" ${S.portalClosed ? "checked" : ""}>
+              <span class="${S.portalClosed ? "bad" : "ok"}">${S.portalClosed ? "مفعّل (مغلقة)" : "متوقف (مفتوحة)"}</span>
+            </label>
+          </div>
+
+          <form data-f="portalSchedule" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end">
+            <div>
+              <label class="m" style="font-weight:700">تاريخ ووقت الإغلاق التلقائي المجدول</label>
+              <input class="in" type="datetime-local" name="closeAt" value="${e(S.portalCloseAt)}" style="margin-bottom:0">
+            </div>
+            <div>
+              <label class="m" style="font-weight:700">رسالة الإغلاق التي تظهر للمتدربين</label>
+              <input class="in" name="closeMsg" value="${e(S.portalCloseMsg)}" placeholder="البوابة مغلقة حالياً من قبل إدارة المنصة..." style="margin-bottom:0">
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="submit" class="btn acc" style="flex:1;padding:11px 16px">حفظ الجدولة والرسالة</button>
+              ${S.portalCloseAt ? `<button type="button" class="btn ghost" style="padding:11px 14px" data-a="clearSchedule">إلغاء الجدولة</button>` : ""}
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="--stagger:1">
           <div class="card-head">
             <div>
               <div class="card-title">تعديل بيانات الدخول (مسؤول النظام والمشرفين الفرعيين)</div>
@@ -2879,7 +2964,7 @@ function admin() {
           </form>
         </div>
 
-        <div class="card c5" style="--stagger:1">
+        <div class="card c5" style="--stagger:2">
           <div class="card-head"><div class="card-title">إنشاء حساب مشرف فرعي</div></div>
           <form data-f="subadmin">
             <input class="in" name="u" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="اسم المستخدم" required>
@@ -2891,7 +2976,7 @@ function admin() {
           </form>
         </div>
 
-        <div class="card c7" style="--stagger:2">
+        <div class="card c7" style="--stagger:3">
           <div class="card-head"><div class="card-title">الحسابات الفرعية المسجلة (${S.subAdmins.length})</div></div>
           ${S.subAdmins.length ? `
             <table>
@@ -2909,7 +2994,7 @@ function admin() {
           ` : `<p class="m">لا توجد حسابات فرعية مسجلة حالياً.</p>`}
         </div>
 
-        <div class="card" style="--stagger:3">
+        <div class="card" style="--stagger:4">
           <div class="card-head">
             <div>
               <div class="card-title">الربط السحابي (Google Sheets)</div>
@@ -2928,7 +3013,36 @@ function admin() {
   return shell(NA, b, "لوحة تحكم الإدارة", true);
 }
 
-/* Custom Confirmation & Edit Modals */
+/* Custom Confirmation & Edit Modals + Portal Shutdown Overlay */
+function isPortalLockedForStudent() {
+  if (S.view === "admin") return false;
+  if (S.view === "login" && (S.mode === "admin" || S.mode === "verify")) return false;
+  if (S.portalClosed) return true;
+  if (S.portalCloseAt) {
+    const ts = Date.parse(S.portalCloseAt);
+    if (!isNaN(ts) && Date.now() >= ts) return true;
+  }
+  return false;
+}
+
+function shutdownOverlayHtml() {
+  if (!isPortalLockedForStudent()) return "";
+  return `
+  <div class="shutdown-overlay" role="dialog" aria-modal="true" aria-labelledby="shutdown-title">
+    <div class="shutdown-card">
+      <div class="shutdown-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <h2 id="shutdown-title" style="font-size:24px;font-weight:900;color:var(--bad);margin-bottom:8px">البوابة مغلقة</h2>
+      <p class="m" style="font-size:14.5px;line-height:1.8;margin-bottom:20px">${e(S.portalCloseMsg || "البوابة مغلقة حالياً من قبل إدارة المنصة، يرجى المحاولة في وقت لاحق.")}</p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button class="btn ghost" data-a="refreshPortalState">تحديث الحالة</button>
+        <button class="btn acc" data-a="openAdminFromClosed">دخول الإدارة</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 function modalHtml() {
   if (!S.modal) return "";
 
@@ -2997,7 +3111,7 @@ function render() {
     S.tab == "board" ? board() :
     S.tab == "cert" ? cert() :
     home()
-  ) + modalHtml();
+  ) + shutdownOverlayHtml() + modalHtml();
 
   clearInterval(S.iv);
   if (S.view == "test") {
@@ -3484,6 +3598,26 @@ document.addEventListener("click", async ev => {
     } finally { setBusy(false); }
   }
   else if (a == "closeModal") { S.modal = null; }
+  else if (a == "openAdminFromClosed") {
+    S.user = null;
+    S.view = "login";
+    S.mode = "admin";
+    S.err = "";
+  }
+  else if (a == "refreshPortalState") {
+    setBusy(true, "جاري التحقق من حالة البوابة...");
+    try { await pull(); } finally { setBusy(false); }
+  }
+  else if (a == "clearSchedule") {
+    setBusy(true, "جاري إلغاء الإغلاق المجدول...");
+    try {
+      const res = await post({ action: "saveSetting", key: "portalCloseAt", value: "", adminAuth: adminAuthObj() });
+      if (res.status === "error") { toast(res.message); return; }
+      S.portalCloseAt = "";
+      sv("maher_portal_close_at_v1", "");
+      toast("تم إلغاء جدول الإغلاق التلقائي");
+    } finally { setBusy(false); }
+  }
   else if (a == "confirmFin") { return finish(); }
   else if (a == "printCert") {
     printElement(".cert-wrap", "print-cert", "@page { size: A4 landscape; margin: 0mm !important; }");
@@ -3641,6 +3775,20 @@ document.addEventListener("submit", async ev => {
       }
     }
 
+    else if (m == "portalSchedule") {
+      const closeAt = String(f.get("closeAt") || "").trim();
+      const closeMsg = String(f.get("closeMsg") || "").trim() || "البوابة مغلقة حالياً من قبل إدارة المنصة، يرجى المحاولة في وقت لاحق.";
+      const r1 = await post({ action: "saveSetting", key: "portalCloseAt", value: closeAt, adminAuth: adminAuthObj() });
+      if (r1.status === "error") { toast(r1.message); return; }
+      const r2 = await post({ action: "saveSetting", key: "portalCloseMsg", value: closeMsg, adminAuth: adminAuthObj() });
+      if (r2.status === "error") { toast(r2.message); return; }
+      S.portalCloseAt = closeAt;
+      S.portalCloseMsg = closeMsg;
+      sv("maher_portal_close_at_v1", closeAt);
+      sv("maher_portal_close_msg_v1", closeMsg);
+      toast(closeAt ? "تم حفظ موعد الإغلاق التلقائي ورسالة البوابة" : "تم تحديث رسالة إغلاق البوابة");
+    }
+
     else if (m == "testlen") {
       const n = Math.max(1, Math.min(100, parseInt(f.get("len"), 10) || CFG.TEST_LEN));
       S.testLen = n;
@@ -3761,7 +3909,26 @@ document.addEventListener("input", ev => {
   }
 });
 
-document.addEventListener("change", ev => {
+document.addEventListener("change", async ev => {
+  if (ev.target.id == "portalShutdownToggle") {
+    const nextClosed = ev.target.checked;
+    setBusy(true, nextClosed ? "جاري إغلاق البوابة على المتدربين..." : "جاري فتح البوابة للمتدربين...");
+    try {
+      const res = await post({ action: "saveSetting", key: "portalClosed", value: String(nextClosed), adminAuth: adminAuthObj() });
+      if (res.status === "error") {
+        toast(res.message);
+        render();
+        return;
+      }
+      S.portalClosed = nextClosed;
+      sv("maher_portal_closed_v1", nextClosed);
+      toast(nextClosed ? "تم إغلاق البوابة فوراً على المتدربين" : "تم إعادة فتح البوابة للمتدربين");
+      render();
+    } finally {
+      setBusy(false);
+    }
+    return;
+  }
   if (ev.target.id == "attemptSel") {
     S.attemptFilter = ev.target.value;
     render();
@@ -3906,6 +4073,20 @@ if (S.verifyCode) {
 } else {
   pull().then(() => render());
 }
+
+// مراقبة الإغلاق المجدول ومزامنة حالة البوابة تلقائياً كل 20 ثانية
+setInterval(() => {
+  if (S.view !== "admin") {
+    const wasLocked = isPortalLockedForStudent();
+    if (!wasLocked && S.portalCloseAt) {
+      const ts = Date.parse(S.portalCloseAt);
+      if (!isNaN(ts) && Date.now() >= ts) render();
+    }
+    pull().then(() => {
+      if (isPortalLockedForStudent() !== wasLocked) render();
+    });
+  }
+}, 20000);
 </script>
 </body>
 </html>
