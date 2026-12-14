@@ -961,7 +961,7 @@ tbody tr:hover { background: var(--surface-2); }
 </div>
 <script>
 const CFG = {
-  CLOUD: "https://script.google.com/macros/s/AKfycby-3wElnJ7UNSQ3G5WJo3D9BDsLESFXxxx_1mq-DzKkg8ATRu0mD_TDaGp9BSua7mGy/exec",
+  CLOUD: "https://script.google.com/macros/s/AKfycbxGrt0t6gAXapciNjGtk7xhgLKFeSf1mT-Eh3C2ugd8WkYcxV-iRhL-Be6VVYMiPVpO/exec",
   MAX_TRIES: 3,
   TEST_LEN: 10,
   MINUTES: 20,
@@ -1242,6 +1242,17 @@ async function pull() {
         S.testLen = Number(d.settings.testLen);
         sv("maher_test_len_v2", S.testLen);
       }
+    }
+
+    if (d.questions && typeof d.questions === "object") {
+      const mergedQ = { ...defaultQuestions };
+      [...MAJORS, PERS].forEach(cat => {
+        if (Array.isArray(d.questions[cat])) {
+          mergedQ[cat] = d.questions[cat];
+        }
+      });
+      S.Q = mergedQ;
+      sv("maher_questions_v2", S.Q);
     }
 
     // 2. إذا كان المتدرب مسجل الدخول، اجلب بياناته الخاصة به فقط عبر إجراء مصادق عليه
@@ -3414,10 +3425,11 @@ document.addEventListener("click", async ev => {
     setBusy(true, "جاري إعادة ضبط بنك الأسئلة...");
     try {
       const resetQs = [...(defaultQuestions[cat] || [])];
+      const res = await post({ action: "saveQuestions", category: cat, questions: resetQs, adminAuth: adminAuthObj() });
+      if (res.status === "error") { toast(res.message || "تعذر إعادة ضبط البنك في السحابة"); return; }
       S.Q[cat] = resetQs;
       sv("maher_questions_v2", S.Q);
-      await post({ action: "saveQuestions", category: cat, questions: resetQs, adminAuth: adminAuthObj() });
-      toast(`تمت إعادة ضبط بنك (${cat}) بنجاح`);
+      toast(`تمت إعادة ضبط بنك (${cat}) ومزامنته بنجاح`);
     } finally { setBusy(false); }
   }
   else if (a == "toggleSusp") {
@@ -3817,10 +3829,14 @@ document.addEventListener("change", ev => {
           });
         }
         if (!qs.length) throw 0;
+        const res = await post({ action: "saveQuestions", category: c, questions: qs, adminAuth: adminAuthObj() });
+        if (res.status === "error") {
+          toast(res.message || "تعذر حفظ الأسئلة في السحابة، تأكد من تحديث Google Apps Script.");
+          return;
+        }
         S.Q[c] = qs;
         sv("maher_questions_v2", S.Q);
-        await post({ action: "saveQuestions", category: c, questions: qs, adminAuth: adminAuthObj() });
-        toast(`تم تحديث بنك (${c}) بعدد ${qs.length} سؤال`);
+        toast(`تم تحديث ومزامنة بنك (${c}) بعدد ${qs.length} سؤال`);
         render();
       } catch {
         toast("ملف غير صالح، تأكد من الصيغة");
