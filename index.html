@@ -1880,7 +1880,7 @@ function testsTab() {
           <span class="status-pill" style="background:${pD ? pctBg(u.currentScores.personality) : "var(--acc-soft)"};color:${pD ? pctColor(u.currentScores.personality) : "var(--acc)"}">${pD ? "مكتمل (" + u.currentScores.personality + "%)" : u.deleted ? "مغلق" : "متاح الآن"}</span>
         </div>
         <p class="m" style="line-height:1.7;margin-bottom:18px">
-          سحب عشوائي لـ <b>${Math.min(S.testLen, (S.Q[PERS] || []).length)}</b> أسئلة ومواقف عملية لقياس مهارات التواصل وإدارة الوقت والعمل الجماعي وحل المشكلات.
+          <b>أسئلة ومواقف عملية لقياس مهارات التواصل وإدارة الوقت والعمل الجماعي وحل المشكلات.</b>
         </p>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span class="m">أعلى درجة مسجلة: <b style="color:${pctColor(u.bestPersonalityScore)}">${u.bestPersonalityScore != null ? u.bestPersonalityScore + "%" : "--"}</b></span>
