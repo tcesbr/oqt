@@ -996,7 +996,7 @@ tbody tr:hover { background: var(--surface-2); }
 </div>
 <script>
 const CFG = {
-  CLOUD: "https://script.google.com/macros/s/AKfycbxYy_O8hLNhwxpIodOJXXe8niCiVdNW1LyqnnjwsnmOzuUlFWsUo7BFEZ1yn3ToEuo8/exec",
+  CLOUD: "https://script.google.com/macros/s/AKfycbxGrt0t6gAXapciNjGtk7xhgLKFeSf1mT-Eh3C2ugd8WkYcxV-iRhL-Be6VVYMiPVpO/exec",
   MAX_TRIES: 3,
   TEST_LEN: 10,
   MINUTES: 20,
@@ -3015,8 +3015,8 @@ function admin() {
 
 /* Custom Confirmation & Edit Modals + Portal Shutdown Overlay */
 function isPortalLockedForStudent() {
-  if (S.view === "admin") return false;
-  if (S.view === "login" && (S.mode === "admin" || S.mode === "verify")) return false;
+  if (S.view === "admin" || S.view === "login") return false;
+  if (!S.user) return false;
   if (S.portalClosed) return true;
   if (S.portalCloseAt) {
     const ts = Date.parse(S.portalCloseAt);
@@ -3037,7 +3037,7 @@ function shutdownOverlayHtml() {
       <p class="m" style="font-size:14.5px;line-height:1.8;margin-bottom:20px">${e(S.portalCloseMsg || "البوابة مغلقة حالياً من قبل إدارة المنصة، يرجى المحاولة في وقت لاحق.")}</p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
         <button class="btn ghost" data-a="refreshPortalState">تحديث الحالة</button>
-        <button class="btn acc" data-a="openAdminFromClosed">دخول الإدارة</button>
+        <button class="btn danger" data-a="out">تسجيل الخروج</button>
       </div>
     </div>
   </div>`;
@@ -3125,6 +3125,7 @@ function render() {
 
 /* Start & Finish Test */
 function start(type) {
+  if (isPortalLockedForStudent()) return toast("البوابة مغلقة حالياً.");
   const u = S.user;
   if (u.deleted) return toast("هذا الحساب مؤرشف ولا يمكنه إجراء أو إعادة الاختبارات.");
   if (u.currentScores[type] != null || u.triesUsed >= CFG.MAX_TRIES) return;
